@@ -108,6 +108,7 @@ import {
   ComboboxList,
 } from "@/components/ui/combobox";
 import { DatePicker, formatDateLabel } from "@/components/ui/date-picker";
+import { es as esLocale } from "date-fns/locale";
 import {
   CommandMenu,
   CommandMenuDialog,
@@ -7050,12 +7051,12 @@ function datePresets() {
   today.setHours(0, 0, 0, 0);
   const back = (days: number) => new Date(today.getFullYear(), today.getMonth(), today.getDate() - days);
   return [
-    { label: "Today", range: { from: today, to: today } },
-    { label: "Last 7 days", range: { from: back(6), to: today } },
-    { label: "Last 30 days", range: { from: back(29), to: today } },
-    { label: "This month", range: { from: new Date(today.getFullYear(), today.getMonth(), 1), to: today } },
-    { label: "Last 3 months", range: { from: new Date(today.getFullYear(), today.getMonth() - 3, today.getDate()), to: today } },
-    { label: "This year", range: { from: new Date(today.getFullYear(), 0, 1), to: today } },
+    { label: "Hoy", range: { from: today, to: today } },
+    { label: "Últimos 7 días", range: { from: back(6), to: today } },
+    { label: "Últimos 30 días", range: { from: back(29), to: today } },
+    { label: "Este mes", range: { from: new Date(today.getFullYear(), today.getMonth(), 1), to: today } },
+    { label: "Últimos 3 meses", range: { from: new Date(today.getFullYear(), today.getMonth() - 3, today.getDate()), to: today } },
+    { label: "Este año", range: { from: new Date(today.getFullYear(), 0, 1), to: today } },
   ];
 }
 
@@ -7140,37 +7141,37 @@ function FilterChip({ label, filter, value, autoOpen, compact, size, onChange, o
     // "Is empty" and "is not empty" need no text.
     control = textOp === "is empty" || textOp === "is not empty" ? null : (
       <input
-        aria-label={`${label} ${textOp}`}
+        aria-label={`${label} ${formatOpLabel(textOp)}`}
         autoFocus={autoOpen}
         value={value.query}
-        placeholder="text"
+        placeholder="texto"
         onChange={(e) => onChange({ ...value, query: e.target.value })}
         // Hugs what's typed (the placeholder when empty).
         className={cn(CHIP_FIELD, sizeClasses.field, "[field-sizing:content] max-w-48 min-w-6")}
       />
     );
   } else if (value.kind === "number") {
-    op = "from";
+    op = "desde";
     const num = (raw: string) => (raw === "" || Number.isNaN(Number(raw)) ? undefined : Number(raw));
     control = (
       <span className="flex items-center gap-1">
         <input
           type="number"
           inputMode="decimal"
-          aria-label={`${label} from`}
+          aria-label={`${label} desde`}
           autoFocus={autoOpen}
           value={value.min ?? ""}
-          placeholder="min"
+          placeholder="mín"
           onChange={(e) => onChange({ ...value, min: num(e.target.value) })}
           className={cn(CHIP_FIELD, sizeClasses.field, "[field-sizing:content] max-w-24 min-w-4")}
         />
-        <span className="text-muted-foreground">to</span>
+        <span className="text-muted-foreground">a</span>
         <input
           type="number"
           inputMode="decimal"
-          aria-label={`${label} to`}
+          aria-label={`${label} hasta`}
           value={value.max ?? ""}
-          placeholder="max"
+          placeholder="máx"
           onChange={(e) => onChange({ ...value, max: num(e.target.value) })}
           className={cn(CHIP_FIELD, sizeClasses.field, "[field-sizing:content] max-w-24 min-w-4")}
         />
@@ -7213,10 +7214,12 @@ function FilterChip({ label, filter, value, autoOpen, compact, size, onChange, o
           mode="range"
           variant="ghost"
           size={size}
+          locale="es-AR"
+          calendarProps={{ locale: esLocale }}
           presets={datePresets()}
-          aria-label={`${label} between`}
+          aria-label={`${label} entre`}
           value={range}
-          placeholder="any day"
+          placeholder="cualquier fecha"
           // The chip springs to its content: no room held for a longer date.
           // Typed like the text chips' values, or picked.
           fitLabel
@@ -7237,9 +7240,11 @@ function FilterChip({ label, filter, value, autoOpen, compact, size, onChange, o
         <DatePicker
           variant="ghost"
           size={size}
-          aria-label={`${label} ${dateOp}`}
+          locale="es-AR"
+          calendarProps={{ locale: esLocale }}
+          aria-label={`${label} ${formatOpLabel(dateOp)}`}
           value={single ? toDate(single) : undefined}
-          placeholder="any day"
+          placeholder="cualquier fecha"
           fitLabel
           typeable
           onValueChange={(next) => {
@@ -7282,14 +7287,14 @@ function FilterChip({ label, filter, value, autoOpen, compact, size, onChange, o
               <button
                 ref={valueRef as RefObject<HTMLButtonElement>}
                 type="button"
-                aria-label={`${label} ${op} ${picked.length ? picked.map((o) => o.label).join(", ") : "any"}`}
+                aria-label={`${label} ${formatOpLabel(op)} ${picked.length ? picked.map((o) => o.label).join(", ") : "cualquiera"}`}
                 className={cn(segment, "max-w-56 cursor-pointer")}
               >
                 {/* One value reads in full, cut short when it's long; more
                   read as their dots and a count, so the chip keeps its
                   width. */}
                 <span className={cn("flex min-w-0 items-center gap-1.5", picked.length ? "text-foreground" : "text-muted-foreground")}>
-                  {picked.length === 0 && "any"}
+                  {picked.length === 0 && "cualquiera"}
                   {picked.length === 1 && (
                     <>
                       {picked[0].color && <BadgeDot color={picked[0].color} />}
@@ -7303,7 +7308,7 @@ function FilterChip({ label, filter, value, autoOpen, compact, size, onChange, o
                           {picked.slice(0, 4).map((o) => (o.color ? <BadgeDot key={o.value} color={o.color} /> : null))}
                         </span>
                       )}
-                      <span className="shrink-0 whitespace-nowrap">{picked.length} items</span>
+                      <span className="shrink-0 whitespace-nowrap">{picked.length} seleccionados</span>
                     </>
                   )}
                 </span>
@@ -7379,11 +7384,11 @@ function FilterChip({ label, filter, value, autoOpen, compact, size, onChange, o
             {control}
           </label>
         )}
-        <Tooltip content="Remove filter">
+        <Tooltip content="Quitar filtro">
           <button
             ref={clearRef}
             type="button"
-            aria-label={`Remove the ${label} filter`}
+            aria-label={`Quitar filtro de ${label}`}
             onClick={onRemove}
             className={cn(
               "relative z-[1] inline-flex h-full shrink-0 cursor-pointer items-center justify-center text-muted-foreground outline-none hover:text-foreground",
@@ -7400,8 +7405,30 @@ function FilterChip({ label, filter, value, autoOpen, compact, size, onChange, o
   );
 }
 
-/** What a filter matches, as a word that opens its own menu: "is" or
- *  "is not", "between", "before" or "after". */
+const OP_LABELS_ES: Record<string, string> = {
+  "is": "es",
+  "is not": "no es",
+  "is any of": "es alguno de",
+  "is none of": "no es ninguno de",
+  "contains": "contiene",
+  "does not contain": "no contiene",
+  "starts with": "empieza con",
+  "ends with": "termina con",
+  "is empty": "está vacío",
+  "is not empty": "no está vacío",
+  "between": "entre",
+  "before": "antes de",
+  "after": "después de",
+  "from": "desde",
+};
+
+function formatOpLabel(op: string, capitalize = false): string {
+  const translated = OP_LABELS_ES[op] ?? op;
+  return capitalize ? translated.charAt(0).toUpperCase() + translated.slice(1) : translated;
+}
+
+/** What a filter matches, as a word that opens its own menu: "es" or
+ *  "no es", "entre", "antes de" or "después de". */
 function OpMenu({
   triggerRef,
   className,
@@ -7421,6 +7448,7 @@ function OpMenu({
   size?: SizeVariant;
   onPick: (op: string) => void;
 }) {
+  const displayWord = formatOpLabel(word);
   return (
     <>
       <DropdownMenu size={size}>
@@ -7429,19 +7457,19 @@ function OpMenu({
             <button
               ref={triggerRef}
               type="button"
-              aria-label={`${label}: ${word}`}
+              aria-label={`${label}: ${displayWord}`}
               className={cn("shrink-0 cursor-pointer whitespace-nowrap transition-colors duration-80 hover:text-foreground", className)}
             >
-              {word}
+              {displayWord}
             </button>
           }
         />
-        <DropdownContent align="start" className="w-36" checkedIndex={ops.indexOf(current)}>
+        <DropdownContent align="start" className="w-40" checkedIndex={ops.indexOf(current)}>
           {ops.map((o, i) => (
             <MenuItem
               key={o}
               index={i}
-              label={o.charAt(0).toUpperCase() + o.slice(1)}
+              label={formatOpLabel(o, true)}
               checked={o === current}
               onSelect={() => onPick(o)}
             />

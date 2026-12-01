@@ -415,7 +415,7 @@ export function UpcomingInventoriesWidget() {
       setDialogOpen(false);
     } catch (err) {
       console.error("[UpcomingInventoriesWidget] Error saving event:", err);
-      notify.error("Error", "No se pudo guardar el evento en Supabase.");
+      notify.error("Error", "No se pudo guardar el evento.");
     } finally {
       setIsSaving(false);
     }

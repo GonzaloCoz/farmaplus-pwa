@@ -1,6 +1,6 @@
 import React from 'react';
 import type { Widget } from '@/types/dashboard';
-import { Calendar, AlertCircle as AlertCircleIcon, Calendar as CalendarClock, Building01 as Building2, RefreshCw01 as History, PieChart01 as PieChart, Cloud01 as Brain } from '@untitledui/icons';
+import { Calendar, Calendar as CalendarClock, Building01 as Building2, RefreshCw01 as History, PieChart01 as PieChart, Truck01 as Truck } from '@untitledui/icons';
 
 const DEFAULT_WIDGETS: Widget[] = [
     {
@@ -42,22 +42,22 @@ const DEFAULT_WIDGETS: Widget[] = [
         mandatory: true
     },
     {
-        id: 'smart-analyst',
-        type: 'smart-analyst',
-        title: 'Analista Inteligente',
-        description: 'Análisis automático de inventario',
-        icon: Brain,
+        id: 'interfarmacias-pie',
+        type: 'interfarmacias-pie',
+        title: 'Interfarmacias',
+        description: 'Estados de envíos entre sucursales',
+        icon: Truck,
         visible: true,
         order: 3,
         size: 'small',
-        span: 2,
+        span: 1,
         row: 'top'
     },
     {
-        id: 'category-progress',
-        type: 'category-progress',
-        title: 'Progreso por Rubros',
-        description: 'Avance de inventario por categoría',
+        id: 'lab-progress',
+        type: 'lab-progress',
+        title: 'Avance de Laboratorios',
+        description: 'Embudo de avance del ciclo activo',
         icon: PieChart,
         visible: true,
         order: 4,
@@ -78,25 +78,13 @@ const DEFAULT_WIDGETS: Widget[] = [
         row: 'middle'
     },
     {
-        id: 'inventory-alerts',
-        type: 'inventory-alerts',
-        title: 'Alertas de Inventario',
-        description: 'Notificaciones importantes',
-        icon: AlertCircleIcon,
-        visible: true,
-        order: 6,
-        size: 'large',
-        span: 1,
-        row: 'middle'
-    },
-    {
         id: 'branch-monitor',
         type: 'branch-monitor',
         title: 'Monitor de Sucursales',
         description: 'Tabla de control y seguimiento de productos de colector',
         icon: Building2,
         visible: true,
-        order: 7,
+        order: 6,
         size: 'full',
         span: 2,
         row: 'bottom'

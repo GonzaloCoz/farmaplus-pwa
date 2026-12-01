@@ -41,7 +41,6 @@ export default function Dashboard() {
 
   // Local UI State
   const [showConfigDialog, setShowConfigDialog] = useState(false);
-  const [cycleFilter, setCycleFilter] = useState<'current' | 'previous'>('current');
 
   const handleEditConfig = useCallback(() => setShowConfigDialog(true), []);
 
@@ -71,7 +70,7 @@ export default function Dashboard() {
             key={widget.id}
             className={cn(
               widget.size === 'small' && 'col-span-12 md:col-span-6 lg:col-span-3',
-              widget.size === 'large' && 'col-span-12 md:col-span-6 lg:col-span-4',
+              widget.size === 'large' && 'col-span-12 md:col-span-6 lg:col-span-6',
               widget.size === 'full' && 'col-span-12'
             )}
           >
@@ -88,8 +87,6 @@ export default function Dashboard() {
                   isLocked={isLocked}
                   lockReason={lockReason}
                   onToggleLock={toggleLock}
-                  cycleFilter={cycleFilter}
-                  onCycleFilterChange={setCycleFilter}
                   isLoading={isLoading}
                 />
               </WidgetErrorBoundary>

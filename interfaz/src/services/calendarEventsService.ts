@@ -339,7 +339,7 @@ async function dispatchEventNotifications(
   if (!notifyMask.admin && !notifyMask.zonal && !notifyMask.branch) return;
 
   const subtitle = formatEventSubtitle(event.eventDate, event.timeRange);
-  const notifTitle = `📅 Evento programado: ${event.title}`;
+  const notifTitle = `Evento programado: ${event.title}`;
   const notifMessage = subtitle
     ? `${event.title} · ${subtitle}`
     : event.title;

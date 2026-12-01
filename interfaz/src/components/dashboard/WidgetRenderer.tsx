@@ -1,10 +1,9 @@
 import { memo } from "react";
-import { SmartAnalystWidget } from "@/components/dashboard/widgets/SmartAnalystWidget";
+import { InterfarmaciasPieWidget } from "@/components/dashboard/widgets/InterfarmaciasPieWidget";
 import { UpcomingInventoriesWidget } from "@/components/dashboard/widgets/UpcomingInventoriesWidget";
 import { CountdownWidget } from "@/components/dashboard/widgets/CountdownWidget";
-import { CategoryProgressWidget } from "@/components/dashboard/widgets/CategoryProgressWidget";
+import { LabProgressFunnelWidget } from "@/components/dashboard/widgets/LabProgressFunnelWidget";
 import { TrendsChartWidget } from "@/components/dashboard/widgets/TrendsChartWidget";
-import { TeamsChatWidget } from "@/components/dashboard/widgets/TeamsChatWidget";
 import { BranchMonitorWidget } from "@/components/dashboard/widgets/BranchMonitorWidget";
 import { WidgetSkeleton } from "@/components/dashboard/WidgetSkeleton";
 import { hasPermission } from "@/config/permissions";
@@ -21,8 +20,6 @@ interface WidgetRendererProps {
     isLocked?: boolean;
     lockReason?: 'manual' | 'deadline' | null;
     onToggleLock?: (isLocked: boolean) => void;
-    cycleFilter?: 'current' | 'previous';
-    onCycleFilterChange?: (filter: 'current' | 'previous') => void;
     isLoading?: boolean;
 }
 
@@ -37,18 +34,14 @@ export const WidgetRenderer = memo(({
     isLocked,
     lockReason,
     onToggleLock,
-    cycleFilter = 'current',
-    onCycleFilterChange,
     isLoading
 }: WidgetRendererProps) => {
 
     switch (widgetType) {
-        case 'smart-analyst':
-            return <SmartAnalystWidget />;
+        case 'interfarmacias-pie':
+            return <InterfarmaciasPieWidget />;
         case 'metrics-carousel':
             return <TrendsChartWidget type="positive" />;
-        case 'inventory-alerts':
-            return <TeamsChatWidget />;
         case 'upcoming-inventories':
             return <UpcomingInventoriesWidget />;
         case 'trends-chart':
@@ -70,8 +63,8 @@ export const WidgetRenderer = memo(({
                     canManageLock={user?.role === 'admin' || user?.role === 'mod'}
                 />
             );
-        case 'category-progress':
-            return <CategoryProgressWidget showPrevious={cycleFilter === 'previous'} />;
+        case 'lab-progress':
+            return <LabProgressFunnelWidget />;
         case 'branch-monitor':
             return (
                 <BranchMonitorWidget

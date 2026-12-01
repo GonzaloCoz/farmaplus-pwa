@@ -13,7 +13,7 @@ import { es } from "date-fns/locale";
 import { Button } from "@/components/ui/button";
 import { notify } from "@/lib/notifications";
 import { useNotifications } from "@/contexts/NotificationContext";
-import { DEMO_NOTIFICATIONS, SECTOR_BY_CATEGORY, type NotificationSegment } from "@/constants/notificationTemplates";
+import { SECTOR_BY_CATEGORY, type NotificationSegment } from "@/constants/notificationTemplates";
 import { surfaceClasses } from "@/lib/surface-classes";
 import { useSurface } from "@/lib/surface-context";
 import { Elevated } from "@/lib/elevated";
@@ -46,6 +46,9 @@ type NotifTab = 'mensajes' | 'mencionado' | 'todas';
 const MESSAGE_CATEGORIES = ['SYSTEM', 'ALERTA', 'INVENTARIO', 'VENCIMIENTO', 'CALENDARIO'];
 // "Mencionado" = announcements sent specifically or user mentions
 const MENTIONED_CATEGORIES = ['ANUNCIO', 'ENVIADO'];
+
+const stripNotificationEmojis = (text: string): string =>
+  text.replace(/[\p{Extended_Pictographic}\uFE0F\u200D]+/gu, "").replace(/\s{2,}/g, " ").trim();
 
 // Icon for notification type
 function NotifTypeIcon({ type, className }: { type: string; className?: string }) {
@@ -202,7 +205,7 @@ export function MessagesMenu() {
           <MessageSquare className="w-4 h-4 text-muted-foreground" />
           {unreadMessages > 0 && (
             <span
-              className="absolute -top-0.5 -right-0.5 min-w-[16px] h-4 px-1 rounded-full bg-accent text-white text-[10px] font-bold tabular-nums flex items-center justify-center ring-2 ring-background shadow-sm"
+              className="absolute -top-0.5 -right-0.5 min-w-[16px] h-4 px-1 rounded-full bg-[var(--notification-unread)] text-white dark:text-zinc-950 text-[10px] font-bold tabular-nums flex items-center justify-center ring-2 ring-background shadow-sm"
               role="status"
               aria-label={`${unreadMessages} mensajes sin leer`}
             >
@@ -263,13 +266,7 @@ export function NotificationsMenu() {
     return () => clearTimeout(id);
   }, [open]);
 
-  // Active notifications combining real Supabase data + Demo Templates for preview
-  const displayNotifications = useMemo(() => {
-    // Si ya hay notificaciones en Supabase, las mostramos primero y sumamos las de demo si hay pocas
-    const existingIds = new Set(notifications.map(n => n.id));
-    const demoFiltered = DEMO_NOTIFICATIONS.filter(d => !existingIds.has(d.id));
-    return [...notifications, ...demoFiltered];
-  }, [notifications]);
+  const displayNotifications = notifications;
 
   // Counts for tabs
   const counts = useMemo(() => ({
@@ -302,10 +299,10 @@ export function NotificationsMenu() {
             aria-label="Notificaciones"
             className={cn("h-[34px] w-[34px] rounded-lg shrink-0 cursor-pointer relative", surfaceClasses(3))}
           >
-            <Bell className={`w-5 h-5 ${totalHeaderBadge > 0 ? 'text-accent' : 'text-current'}`} />
+            <Bell className="w-5 h-5 text-current" />
             {totalHeaderBadge > 0 && (
               <span
-                className="absolute -top-1 -right-1 min-w-[16px] h-4 px-1 rounded-full bg-accent text-white text-[10px] font-bold tabular-nums flex items-center justify-center ring-2 ring-background shadow-sm"
+                className="absolute -top-1 -right-1 min-w-[16px] h-4 px-1 rounded-full bg-[var(--notification-unread)] text-white dark:text-zinc-950 text-[10px] font-bold tabular-nums flex items-center justify-center ring-2 ring-background shadow-sm"
                 role="status"
                 aria-label={`${totalHeaderBadge} notificaciones nuevas`}
               >
@@ -372,7 +369,7 @@ export function NotificationsMenu() {
                         <HugeiconsIcon icon={ChatIcon} size={16} strokeWidth={1.8} />
                         {unreadMessagesCount > 0 && (
                           <span
-                            className="absolute -top-1 -right-1 min-w-[15px] h-[15px] px-1 rounded-full bg-accent text-white text-[9px] font-bold tabular-nums flex items-center justify-center ring-2 ring-background shadow-sm"
+                            className="absolute -top-1 -right-1 min-w-[15px] h-[15px] px-1 rounded-full bg-[var(--notification-unread)] text-white dark:text-zinc-950 text-[9px] font-bold tabular-nums flex items-center justify-center ring-2 ring-background shadow-sm"
                             role="status"
                             aria-label={`${unreadMessagesCount} mensajes sin leer`}
                           >
@@ -504,14 +501,14 @@ export function NotificationsMenu() {
                                                 className="font-[550] text-foreground"
                                                 style={{ fontVariationSettings: fontWeights.semibold }}
                                               >
-                                                {n.title}
+                                                {stripNotificationEmojis(n.title)}
                                               </span>
                                               {n.message && (
                                                 <span
                                                   className="font-normal text-muted-foreground"
                                                   style={{ fontVariationSettings: fontWeights.normal }}
                                                 >
-                                                  {` ${n.message}`}
+                                                  {` ${stripNotificationEmojis(n.message)}`}
                                                 </span>
                                               )}
                                             </>

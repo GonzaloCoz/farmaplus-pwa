@@ -527,7 +527,7 @@ export function PreCountConfigView({
 
     const handleSyncLocalStock = async () => {
         setIsSyncingLocalDb(true);
-        notify.info('Servidor Plex', `Descargando stock de ${selectedBranch}...`);
+        notify.info('Sincronizando stock', `Descargando stock de ${selectedBranch}...`);
         try {
             // 1. Extraer los productos directamente para armar el catálogo
             const res = await fetchMysqlStock({
@@ -544,13 +544,13 @@ export function PreCountConfigView({
                 const catalog = convertMysqlToMasterCatalog(res.products);
                 setRawCatalog(catalog);
                 setLocalDbCount(res.total_products);
-                notify.success('Stock sincronizado', `${res.total_products.toLocaleString('es-AR')} productos descargados desde Plex.`);
+                notify.success('Stock sincronizado', `${res.total_products.toLocaleString('es-AR')} productos descargados.`);
             } else {
-                notify.error('Error al obtener productos', res.message || 'Sin datos de Plex');
+                notify.error('Error al obtener productos', 'No se pudo descargar el stock.');
             }
         } catch (err: any) {
-            console.error('Error sincronizando MySQL:', err);
-            notify.error('Error de sincronización', err?.message || String(err));
+            console.error('Error sincronizando stock:', err);
+            notify.error('Error de sincronización', 'No se pudo completar la sincronización.');
         } finally {
             setIsSyncingLocalDb(false);
         }
@@ -789,7 +789,7 @@ export function PreCountConfigView({
                     setGeneratedPin(fallbackPin);
                 }
 
-                notify.info("Sesión seleccionada", `Se retomará la sesión #${sess.id_inventario} de Plex.`);
+                notify.info("Sesión seleccionada", `Se retomará la sesión #${sess.id_inventario}.`);
             }
         }
     };
@@ -851,17 +851,18 @@ export function PreCountConfigView({
                         setLocalDbCount(res.total_products);
                         currentRaw = catalog;
                     } else {
-                        notify.error("Error de sincronización", res.message || "No se pudo descargar el stock de Plex");
+                        notify.error("Error de sincronización", "No se pudo descargar el stock.");
                         return;
                     }
                 } catch (err: any) {
-                    notify.error("Error conectando a Plex", err?.message || String(err));
+                    console.error("Error descargando stock:", err);
+                    notify.error("Error de conexión", "No se pudo conectar para descargar el stock.");
                     return;
                 }
             }
 
             if (!currentRaw || currentRaw.length === 0) {
-                notify.error("Stock no disponible", "Cargá un archivo Excel o sincronizá desde el servidor Plex.");
+                notify.error("Stock no disponible", "Cargá un archivo Excel o sincronizá el stock.");
                 return;
             }
 

@@ -2,7 +2,7 @@ import { supabase } from "@/integrations/supabase/client";
 import { isTauriEnvironment } from "@/services/mysqlTauriBridge";
 import { getSessionToken } from "@/services/vault";
 
-export type EstadoInterfarmacia = "En tránsito" | "Recibido" | "Con diferencia" | "Auditado" | "Anulado";
+export type EstadoInterfarmacia = "Abierto" | "En tránsito" | "Recibido" | "Con diferencia" | "Auditado" | "Anulado";
 
 export type InterfarmaciaRow = {
   id: string;
@@ -72,6 +72,7 @@ function toLocalDateTimeString(iso: string | null): string {
 }
 
 function buildTags(e: EnvioDbRow): string[] {
+  if (e.estado === "Abierto") return ["F10 sin F12", "Sin egreso de stock"];
   if (e.estado === "Anulado") return ["Anulado"];
   if (e.estado === "Auditado" || e.auditado) return ["Auditado"];
   if (e.estado === "Con diferencia") {
@@ -123,12 +124,16 @@ type PlexInterfarmaciasResult = {
   lineas: PlexLineaRaw[];
 };
 
-const ROMANS = new Set(["I", "II", "III", "IV", "V", "VI"]);
+const ROMANS = new Set(["I", "II", "III", "IV", "V", "VI", "VII", "VIII", "CBA", "NVA"]);
 const SMALL_WORDS = new Set(["DE", "DEL", "LA", "LAS", "LOS", "Y"]);
 
 function cleanBranchName(raw: string | null | undefined, sucId: number): string {
   if (!raw || !raw.trim()) return `Sucursal #${sucId}`;
-  const stripped = raw.trim().replace(/^(?:Z\s+)?(?:BS\s+AS|GBA|INT)\s*-\s*/i, "");
+  const stripped = raw
+    .trim()
+    .replace(/^NVA\s+BS\s+AS\s*-\s*/i, "NVA - ")
+    .replace(/^(?:Z\s+)?(?:BS\s+AS|GBA|INT)\s*-\s*/i, "")
+    .replace(/^CBA\s*-\s*/i, "CBA - ");
   return stripped
     .split(/\s+/)
     .map((w, idx) => {
@@ -140,24 +145,116 @@ function cleanBranchName(raw: string | null | undefined, sucId: number): string 
     .join(" ");
 }
 
-async function fetchFromPlexTauri(firstDayStr: string): Promise<{
+function toTimestamptzAr(dtStr: string | null | undefined): string | null {
+  if (!dtStr || !dtStr.trim()) return null;
+  const clean = dtStr.trim().replace(" ", "T");
+  if (/[+-]\d{2}:\d{2}$|Z$/i.test(clean)) return clean;
+  if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(clean)) return `${clean}:00-03:00`;
+  if (/^\d{4}-\d{2}-\d{2}$/.test(clean)) return `${clean}T00:00:00-03:00`;
+  return `${clean}-03:00`;
+}
+
+async function fetchAuditedIdsFromSupabase(sinceIso: string): Promise<Set<number>> {
+  try {
+    const { data, error } = await (supabase as any)
+      .from("interfarmacias_envios")
+      .select("id_envio_global")
+      .eq("auditado", true)
+      .gte("fecha_envio", sinceIso);
+    if (error || !Array.isArray(data)) return new Set();
+    return new Set(data.map((r: any) => Number(r.id_envio_global)).filter(Number.isFinite));
+  } catch {
+    return new Set();
+  }
+}
+
+async function syncPlexRowsToSupabase(
+  enviosPayload: Array<Record<string, unknown>>,
+  lineasPayload: Array<Record<string, unknown>>,
+  abiertosActivos: number[]
+): Promise<{ synced: boolean; error?: string }> {
+  try {
+    const ENVIO_CHUNK = 250;
+    const LINEA_CHUNK = 800;
+
+    if (enviosPayload.length === 0) {
+      const { error } = await (supabase as any).rpc("sincronizar_interfarmacias_lote", {
+        p_envios: [],
+        p_lineas: [],
+        p_abiertos_activos: abiertosActivos,
+      });
+      if (error) return { synced: false, error: error.message };
+      return { synced: true };
+    }
+
+    for (let i = 0; i < enviosPayload.length; i += ENVIO_CHUNK) {
+      const slice = enviosPayload.slice(i, i + ENVIO_CHUNK);
+      const isLastEnvioBatch = i + ENVIO_CHUNK >= enviosPayload.length && lineasPayload.length === 0;
+      const { error } = await (supabase as any).rpc("sincronizar_interfarmacias_lote", {
+        p_envios: slice,
+        p_lineas: [],
+        p_abiertos_activos: isLastEnvioBatch ? abiertosActivos : null,
+      });
+      if (error) return { synced: false, error: error.message };
+    }
+
+    for (let i = 0; i < lineasPayload.length; i += LINEA_CHUNK) {
+      const slice = lineasPayload.slice(i, i + LINEA_CHUNK);
+      const isLast = i + LINEA_CHUNK >= lineasPayload.length;
+      const { error } = await (supabase as any).rpc("sincronizar_interfarmacias_lote", {
+        p_envios: [],
+        p_lineas: slice,
+        p_abiertos_activos: isLast ? abiertosActivos : null,
+      });
+      if (error) return { synced: false, error: error.message };
+    }
+
+    return { synced: true };
+  } catch (err: any) {
+    return { synced: false, error: err?.message || String(err) };
+  }
+}
+
+function getEffectiveSyncStartDate(): {
+  prevMonthFirstDayStr: string;
+  prevMonthIso: string;
+  firstDayStr: string;
+  firstOfMonthIso: string;
+} {
+  const now = new Date();
+  const prevMonthStart = new Date(now.getFullYear(), now.getMonth() - 1, 1);
+  const prevMonthFirstDayStr = `${prevMonthStart.getFullYear()}-${String(prevMonthStart.getMonth() + 1).padStart(2, "0")}-01`;
+  const prevMonthIso = `${prevMonthFirstDayStr}T00:00:00-03:00`;
+
+  const firstDayStr = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-01`;
+  const firstOfMonthIso = `${firstDayStr}T00:00:00-03:00`;
+
+  return { prevMonthFirstDayStr, prevMonthIso, firstDayStr, firstOfMonthIso };
+}
+
+async function fetchFromPlexTauri(desdeStr: string): Promise<{
   rows: InterfarmaciaRow[];
   lastSyncedAt: string | null;
   source?: "plex";
+  syncedToSupabase?: boolean;
+  syncError?: string;
   error?: string;
 } | null> {
   if (!isTauriEnvironment()) return null;
   try {
     const password = await getSessionToken();
     const { invoke } = await import("@tauri-apps/api/core");
-    const res = await invoke<PlexInterfarmaciasResult>("cargar_interfarmacias_plex", {
-      host: "172.30.40.62",
-      port: 3306,
-      user: "root",
-      password,
-      database: "onze_center",
-      desde: firstDayStr,
-    });
+    const [res, auditedIds] = await Promise.all([
+      invoke<PlexInterfarmaciasResult>("cargar_interfarmacias_plex", {
+        host: "172.30.40.62",
+        port: 3306,
+        user: "root",
+        password,
+        database: "onze_center",
+        desde: desdeStr,
+      }),
+      fetchAuditedIdsFromSupabase(`${desdeStr}T00:00:00-03:00`),
+    ]);
 
     const lineasByEnvio = new Map<number, PlexLineaRaw[]>();
     for (const ln of res.lineas) {
@@ -167,18 +264,26 @@ async function fetchFromPlexTauri(firstDayStr: string): Promise<{
     }
 
     const nowIso = new Date().toISOString();
+    const enviosSyncPayload: Array<Record<string, unknown>> = [];
+    const lineasSyncPayload: Array<Record<string, unknown>> = [];
+    const abiertosActivos: number[] = [];
+
     const rows: InterfarmaciaRow[] = res.envios.map((e) => {
       const nro = String(e.id_envio_global);
       const lines = lineasByEnvio.get(e.id_envio_global) ?? [];
       const unidadesEnviadas = lines.reduce((acc, l) => acc + Number(l.cantidad_enviada || 0), 0);
-      const hasRecep =
-        e.id_estado === 10 || lines.some((l) => l.cantidad_recibida !== null && l.cantidad_recibida !== undefined);
-      const unidadesRecibidas = hasRecep
+      const isReceived = e.id_estado === 10;
+      const unidadesRecibidas = isReceived
         ? lines.reduce((acc, l) => acc + Number(l.cantidad_recibida ?? 0), 0)
         : null;
 
       let estado: EstadoInterfarmacia = "En tránsito";
-      if (e.id_estado === 11) {
+      if (e.id_estado === 1) {
+        estado = "Abierto";
+        abiertosActivos.push(e.id_envio_global);
+      } else if (auditedIds.has(e.id_envio_global)) {
+        estado = "Auditado";
+      } else if (e.id_estado === 11) {
         estado = "Anulado";
       } else if (e.id_estado === 10) {
         const hasDiff =
@@ -188,19 +293,74 @@ async function fetchFromPlexTauri(firstDayStr: string): Promise<{
         estado = hasDiff ? "Con diferencia" : "Recibido";
       }
 
+      const origenNombre = cleanBranchName(e.origen_nombre, e.suc_origen);
+      const destinoNombre = cleanBranchName(e.destino_nombre, e.suc_destino);
+      const fechaEnvioTz = toTimestamptzAr(e.fecha_envio) || nowIso;
+      const fechaRecepTz = toTimestamptzAr(e.fecha_recepcion);
+
+      enviosSyncPayload.push({
+        id_envio_global: e.id_envio_global,
+        id_envio: e.id_envio,
+        suc_origen_id: e.suc_origen,
+        suc_origen_nombre: origenNombre,
+        suc_destino_id: e.suc_destino,
+        suc_destino_nombre: destinoNombre,
+        fecha_envio: fechaEnvioTz,
+        fecha_recepcion: fechaRecepTz,
+        id_estado_plex: e.id_estado,
+        estado,
+        total_skus: lines.length,
+        unidades_enviadas: Number(unidadesEnviadas.toFixed(2)),
+        unidades_recibidas: unidadesRecibidas !== null ? Number(unidadesRecibidas.toFixed(2)) : null,
+        operador_envio: e.operador_envio?.trim() || null,
+        operador_recepcion: e.operador_recepcion?.trim() || null,
+        descripcion: e.descripcion?.trim() || null,
+        sincronizado_en: nowIso,
+      });
+
+      for (const ln of lines) {
+        lineasSyncPayload.push({
+          id_envio_global: e.id_envio_global,
+          orden: ln.orden,
+          id_producto: ln.id_producto,
+          ean: (ln.ean || "").trim(),
+          producto: (ln.producto || `SKU ${ln.id_producto}`).trim(),
+          laboratorio: (ln.laboratorio || "").trim(),
+          rubro: (ln.rubro || "").trim(),
+          cantidad_enviada: Number(Number(ln.cantidad_enviada || 0).toFixed(2)),
+          cantidad_recibida:
+            isReceived && ln.cantidad_recibida !== null && ln.cantidad_recibida !== undefined
+              ? Number(Number(ln.cantidad_recibida).toFixed(2))
+              : null,
+          costo_ppp: Number(Number(ln.costo_ppp ?? 0).toFixed(2)),
+          lote_vto: ln.lote_vto?.trim() || null,
+          lote_fecha_vto: ln.lote_fecha_vto?.trim() || null,
+        });
+      }
+
       const subRows: InterfarmaciaRow[] = lines.map((ln) => {
-        const itemDiff =
-          ln.cantidad_recibida !== null ? Number(ln.cantidad_recibida) - Number(ln.cantidad_enviada) : 0;
+        const recQty =
+          isReceived && ln.cantidad_recibida !== null && ln.cantidad_recibida !== undefined
+            ? Number(ln.cantidad_recibida)
+            : null;
+        const itemDiff = recQty !== null ? recQty - Number(ln.cantidad_enviada) : 0;
         const itemEstado: EstadoInterfarmacia =
-          estado === "Anulado"
-            ? "Anulado"
-            : estado === "En tránsito"
-              ? "En tránsito"
-              : itemDiff !== 0
-                ? "Con diferencia"
-                : "Recibido";
+          estado === "Abierto"
+            ? "Abierto"
+            : estado === "Anulado"
+              ? "Anulado"
+              : estado === "En tránsito"
+                ? "En tránsito"
+                : estado === "Auditado"
+                  ? "Auditado"
+                  : itemDiff !== 0
+                    ? "Con diferencia"
+                    : "Recibido";
         const obsParts: string[] = [];
-        if (itemDiff !== 0) {
+        if (estado === "Abierto") {
+          obsParts.push("F10 sin F12 (sin egreso de stock)");
+        }
+        if (isReceived && itemDiff !== 0) {
           obsParts.push(`Diferencia ${itemDiff > 0 ? `+${itemDiff}` : itemDiff} u. en envío ${nro}`);
         }
         if (ln.lote_vto) obsParts.push(`Lote ${ln.lote_vto}`);
@@ -217,7 +377,7 @@ async function fetchFromPlexTauri(firstDayStr: string): Promise<{
           estado: itemEstado,
           totalSkus: 1,
           unidadesEnviadas: Number(ln.cantidad_enviada),
-          unidadesRecibidas: ln.cantidad_recibida !== null ? Number(ln.cantidad_recibida) : null,
+          unidadesRecibidas: recQty,
           fechaEnvio: e.fecha_envio,
           usuarioEnvio: e.operador_envio,
           usuarioRecepcion: e.operador_recepcion,
@@ -229,10 +389,10 @@ async function fetchFromPlexTauri(firstDayStr: string): Promise<{
 
       const fakeEnvioRow: EnvioDbRow = {
         id_envio_global: e.id_envio_global,
-        suc_origen_nombre: cleanBranchName(e.origen_nombre, e.suc_origen),
-        suc_destino_nombre: cleanBranchName(e.destino_nombre, e.suc_destino),
-        fecha_envio: e.fecha_envio.replace(" ", "T") + ":00-03:00",
-        fecha_recepcion: e.fecha_recepcion ? e.fecha_recepcion.replace(" ", "T") + ":00-03:00" : null,
+        suc_origen_nombre: origenNombre,
+        suc_destino_nombre: destinoNombre,
+        fecha_envio: fechaEnvioTz,
+        fecha_recepcion: fechaRecepTz,
         id_estado_plex: e.id_estado,
         estado,
         total_skus: lines.length,
@@ -241,7 +401,7 @@ async function fetchFromPlexTauri(firstDayStr: string): Promise<{
         operador_envio: e.operador_envio,
         operador_recepcion: e.operador_recepcion,
         descripcion: e.descripcion,
-        auditado: false,
+        auditado: estado === "Auditado",
         observacion_auditoria: null,
         sincronizado_en: nowIso,
       };
@@ -265,7 +425,16 @@ async function fetchFromPlexTauri(firstDayStr: string): Promise<{
       };
     });
 
-    return { rows, lastSyncedAt: nowIso, source: "plex" };
+    // Persistir automaticamente en Supabase via RPC SECURITY DEFINER (solo funciona si el usuario es admin/mod)
+    const syncRes = await syncPlexRowsToSupabase(enviosSyncPayload, lineasSyncPayload, abiertosActivos);
+
+    return {
+      rows,
+      lastSyncedAt: nowIso,
+      source: "plex",
+      syncedToSupabase: syncRes.synced,
+      syncError: syncRes.error,
+    };
   } catch (err: any) {
     return {
       rows: [],
@@ -279,20 +448,19 @@ export async function fetchInterfarmaciasMesActual(): Promise<{
   rows: InterfarmaciaRow[];
   lastSyncedAt: string | null;
   source?: "plex" | "supabase";
+  syncedToSupabase?: boolean;
+  syncError?: string;
   error?: string;
 }> {
-  const now = new Date();
-  const firstDayStr = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-01`;
-  const firstOfMonth = `${firstDayStr}T00:00:00-03:00`;
+  const { prevMonthFirstDayStr, prevMonthIso } = getEffectiveSyncStartDate();
 
-  // 1. En MiPlus Desktop (Tauri), leemos directo en tiempo real desde Plex (172.30.40.62 / onze_center)
-  const plexRes = await fetchFromPlexTauri(firstDayStr);
+  // 1. En MiPlus Desktop (Tauri), leemos mes pasado + mes actual en vivo y persistimos en Supabase
+  const plexRes = await fetchFromPlexTauri(prevMonthFirstDayStr);
   if (plexRes && !plexRes.error && plexRes.rows.length > 0) {
     return plexRes;
   }
 
-  // 2. Fallback a Supabase (web o fuera de VPN)
-  // Supabase PostgREST pagina de a 1000 por defecto; traemos por bloques hasta completar el mes
+  // 2. Fallback a Supabase: mes pasado + mes actual + abiertos/en transito pendientes
   const envios: EnvioDbRow[] = [];
   const PAGE = 1000;
   for (let from = 0; from < 10000; from += PAGE) {
@@ -301,7 +469,7 @@ export async function fetchInterfarmaciasMesActual(): Promise<{
       .select(
         "id_envio_global,suc_origen_nombre,suc_destino_nombre,fecha_envio,fecha_recepcion,id_estado_plex,estado,total_skus,unidades_enviadas,unidades_recibidas,operador_envio,operador_recepcion,descripcion,auditado,observacion_auditoria,sincronizado_en"
       )
-      .gte("fecha_envio", firstOfMonth)
+      .or(`fecha_envio.gte.${prevMonthIso},estado.in.("Abierto","En tránsito")`)
       .order("fecha_envio", { ascending: false })
       .range(from, from + PAGE - 1);
 
@@ -357,21 +525,31 @@ export async function fetchInterfarmaciasMesActual(): Promise<{
     const fechaRecepcion = toLocalDateTimeString(e.fecha_recepcion);
     const lines = lineasByEnvio.get(e.id_envio_global) ?? [];
 
+    const estadoFinal: EstadoInterfarmacia = e.auditado ? "Auditado" : e.estado;
+    const isReceived =
+      estadoFinal === "Recibido" || estadoFinal === "Con diferencia" || estadoFinal === "Auditado";
+
     const subRows: InterfarmaciaRow[] = lines.map((ln) => {
-      const itemDiff =
-        ln.cantidad_recibida !== null ? ln.cantidad_recibida - ln.cantidad_enviada : 0;
+      const recQty =
+        isReceived && ln.cantidad_recibida !== null ? Number(ln.cantidad_recibida) : null;
+      const itemDiff = recQty !== null ? recQty - Number(ln.cantidad_enviada) : 0;
       const itemEstado: EstadoInterfarmacia =
-        e.estado === "Anulado"
-          ? "Anulado"
-          : e.estado === "En tránsito"
-            ? "En tránsito"
-            : itemDiff !== 0
-              ? "Con diferencia"
-              : e.estado === "Auditado" || e.auditado
+        estadoFinal === "Abierto"
+          ? "Abierto"
+          : estadoFinal === "Anulado"
+            ? "Anulado"
+            : estadoFinal === "En tránsito"
+              ? "En tránsito"
+              : estadoFinal === "Auditado"
                 ? "Auditado"
-                : "Recibido";
+                : itemDiff !== 0
+                  ? "Con diferencia"
+                  : "Recibido";
       const obsParts: string[] = [];
-      if (itemDiff !== 0) {
+      if (estadoFinal === "Abierto") {
+        obsParts.push("F10 sin F12 (sin egreso de stock)");
+      }
+      if (isReceived && itemDiff !== 0) {
         obsParts.push(`Diferencia ${itemDiff > 0 ? `+${itemDiff}` : itemDiff} u. en envío ${nro}`);
       }
       if (ln.lote_vto) obsParts.push(`Lote ${ln.lote_vto}`);
@@ -388,7 +566,7 @@ export async function fetchInterfarmaciasMesActual(): Promise<{
         estado: itemEstado,
         totalSkus: 1,
         unidadesEnviadas: Number(ln.cantidad_enviada),
-        unidadesRecibidas: ln.cantidad_recibida !== null ? Number(ln.cantidad_recibida) : null,
+        unidadesRecibidas: recQty,
         fechaEnvio,
         usuarioEnvio: e.operador_envio ?? "",
         usuarioRecepcion: e.operador_recepcion,
@@ -404,10 +582,11 @@ export async function fetchInterfarmaciasMesActual(): Promise<{
       fechaRecepcion,
       sucursalOrigen: e.suc_origen_nombre,
       sucursalDestino: e.suc_destino_nombre,
-      estado: e.auditado ? "Auditado" : e.estado,
+      estado: estadoFinal,
       totalSkus: e.total_skus,
       unidadesEnviadas: Number(e.unidades_enviadas),
-      unidadesRecibidas: e.unidades_recibidas !== null ? Number(e.unidades_recibidas) : null,
+      unidadesRecibidas:
+        isReceived && e.unidades_recibidas !== null ? Number(e.unidades_recibidas) : null,
       fechaEnvio,
       usuarioEnvio: e.operador_envio ?? "",
       usuarioRecepcion: e.operador_recepcion,
@@ -438,4 +617,81 @@ export async function markInterfarmaciasAudited(ids: string[], userId?: string):
     .in("id_envio_global", numericIds);
 
   return !error;
+}
+
+function normalizeBranchKey(name: string): string {
+  return (name || "")
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toUpperCase()
+    .replace(/^(NVA|CBA)\s*-\s*/i, "")
+    .replace(/^FARMACIA\s+/i, "")
+    .trim();
+}
+
+export interface InterfarmaciasStatusSummary {
+  counts: Record<EstadoInterfarmacia, number>;
+  total: number;
+  error?: string;
+}
+
+/**
+ * Resumen liviano de estados de Interfarmacias del mes en curso para el widget del Dashboard.
+ * Filtra por sucursal (origen o destino) salvo Casa Central / sin sucursal.
+ */
+export async function fetchInterfarmaciasStatusSummary(
+  branchName?: string | null
+): Promise<InterfarmaciasStatusSummary> {
+  const counts: Record<EstadoInterfarmacia, number> = {
+    "Abierto": 0,
+    "En tránsito": 0,
+    "Recibido": 0,
+    "Con diferencia": 0,
+    "Auditado": 0,
+    "Anulado": 0,
+  };
+
+  const { prevMonthIso } = getEffectiveSyncStartDate();
+
+  const normTarget = normalizeBranchKey(branchName || "");
+  const filterByBranch = Boolean(normTarget && normTarget !== "CASA CENTRAL");
+
+  // Consulta liviana directa a cabeceras (mes pasado + mes actual + abiertos/en transito)
+  const PAGE = 1000;
+  let total = 0;
+  for (let from = 0; from < 10000; from += PAGE) {
+    const { data, error } = await (supabase as any)
+      .from("interfarmacias_envios")
+      .select("suc_origen_nombre,suc_destino_nombre,estado,auditado")
+      .or(`fecha_envio.gte.${prevMonthIso},estado.in.("Abierto","En tránsito")`)
+      .range(from, from + PAGE - 1);
+
+    if (error) {
+      return { counts, total: 0, error: error.message };
+    }
+
+    const batch = (data ?? []) as Array<{
+      suc_origen_nombre: string;
+      suc_destino_nombre: string;
+      estado: EstadoInterfarmacia;
+      auditado: boolean;
+    }>;
+
+    for (const row of batch) {
+      if (filterByBranch) {
+        const orig = normalizeBranchKey(row.suc_origen_nombre);
+        const dest = normalizeBranchKey(row.suc_destino_nombre);
+        if (orig !== normTarget && dest !== normTarget) continue;
+      }
+      const estado: EstadoInterfarmacia = row.auditado ? "Auditado" : row.estado;
+      if (estado in counts) {
+        counts[estado] += 1;
+        total += 1;
+      }
+    }
+
+    if (batch.length < PAGE) break;
+  }
+
+  return { counts, total };
 }

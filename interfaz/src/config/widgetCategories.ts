@@ -51,7 +51,6 @@ export const WIDGET_CATEGORY_MAP: Record<string, string> = {
     'metrics-carousel': 'metrics',
     'active-products': 'inventory',
     'inventory-summary': 'inventory',
-    'inventory-alerts': 'alerts',
     'upcoming-inventories': 'inventory',
     'inventory-progress': 'inventory',
     'critical-products': 'alerts',
@@ -66,7 +65,8 @@ export const WIDGET_CATEGORY_MAP: Record<string, string> = {
     'sync-status': 'actions',
     'quick-actions': 'actions',
     'countdown': 'alerts',
-    'category-progress': 'analytics',
+    'interfarmacias-pie': 'inventory',
+    'lab-progress': 'analytics',
     'calendar': 'actions',
     'branch-monitor': 'inventory',
 };

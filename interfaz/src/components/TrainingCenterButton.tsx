@@ -1,5 +1,6 @@
 import React from "react";
-import { BookOpen01 as NotebookBookmark } from '@untitledui/icons';
+import { HugeiconsIcon } from "@hugeicons/react";
+import BookOpen02Icon from "@hugeicons/core-free-icons/BookOpen02Icon";
 import { cn } from "@/lib/utils";
 import { useWindowManager } from "@/contexts/WindowManagerContext";
 import { surfaceClasses } from "@/lib/surface-classes";
@@ -30,7 +31,7 @@ export function TrainingCenterButton({
             )}
             title="Centro de Capacitación"
         >
-            <NotebookBookmark className="w-5 h-5 text-current" />
+            <HugeiconsIcon icon={BookOpen02Icon} size={20} strokeWidth={1.75} className="size-5 text-current" />
         </Button>
     );
 }

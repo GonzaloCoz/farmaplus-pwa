@@ -331,10 +331,10 @@ export function InventoryQrLocationsPanel({ defaultBranchName }: { defaultBranch
       if (res.ok) {
         notify.success(
           "Ubicaciones guardadas",
-          `${res.count} ubicaciones vigentes sincronizadas en Supabase para ${selectedBranch}.`
+          `${res.count} ubicaciones vigentes guardadas para ${selectedBranch}.`
         );
       } else {
-        notify.error("Error al guardar", res.error || "No se pudo guardar en Supabase.");
+        notify.error("Error al guardar", "No se pudieron guardar las ubicaciones.");
       }
     } finally {
       setIsSaving(false);

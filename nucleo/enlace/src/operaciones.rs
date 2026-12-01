@@ -421,113 +421,316 @@ pub fn cargar_padron_desde_mysql(
     Ok(articulos)
 }
 
-/// Descarga en solo lectura los envios interfarmacias y sus lineas desde `onze_center` a partir de `desde_fecha` (`YYYY-MM-DD`).
+/// Descarga en solo lectura los envios interfarmacias y sus lineas desde `onze_center` a partir de `desde_fecha` (`YYYY-MM-DD`),
+/// combinando en paralelo los pedidos "Abiertos" (F10 sin F12, `IdEstado = 1`, con >= 1 SKU) desde las sucursales AMBA.
 pub fn cargar_interfarmacias_desde_mysql(
     config: &ConfiguracionMysql,
     desde_fecha: &str,
 ) -> Result<ResultadoInterfarmaciasMysql, ErrorNucleo> {
-    let (mut conn, _) = conectar_mysql_sucursal(config)?;
-    let _ = conn.query_drop("SET NAMES utf8mb4");
+    let mut envios_ace = Vec::new();
+    let mut lineas_ace = Vec::new();
+    let mut envios_abiertos = Vec::new();
+    let mut lineas_abiertas = Vec::new();
 
-    let sql_envios = "\
-        SELECT \
-            e.IDEnvio AS id_envio, \
-            e.IDEnvioGlobal AS id_envio_global, \
-            TRIM(CONCAT(IFNULL(DATE_FORMAT(e.FechaEnvio, '%Y-%m-%d'), ''), ' ', IFNULL(TIME_FORMAT(e.HoraEnvio, '%H:%i'), '00:00'))) AS fecha_envio, \
-            CASE WHEN e.FechaRecepcion IS NULL THEN '' ELSE TRIM(CONCAT(DATE_FORMAT(e.FechaRecepcion, '%Y-%m-%d'), ' ', IFNULL(TIME_FORMAT(e.HoraRecepcion, '%H:%i'), '00:00'))) END AS fecha_recepcion, \
-            IFNULL(e.Descripcion, '') AS descripcion, \
-            IFNULL(e.SucOrigen, 0) AS suc_origen, \
-            IFNULL(so.NombreFantasia, '') AS origen_nombre, \
-            IFNULL(e.SucDestino, 0) AS suc_destino, \
-            IFNULL(sd.NombreFantasia, '') AS destino_nombre, \
-            IFNULL(e.IDEstado, 9) AS id_estado, \
-            IFNULL(oe.Operador, '') AS operador_envio, \
-            IFNULL(orx.Operador, '') AS operador_recepcion \
-        FROM envios e \
-        LEFT JOIN sucursales so ON so.Sucursal = e.SucOrigen \
-        LEFT JOIN sucursales sd ON sd.Sucursal = e.SucDestino \
-        LEFT JOIN operadores oe ON oe.IDOperador = e.IDOperador \
-        LEFT JOIN operadores orx ON orx.IDOperador = e.IDOperadorRecepcion \
-        WHERE e.FechaEnvio >= ? \
-        ORDER BY e.FechaEnvio DESC, e.IDEnvio DESC";
+    let res_ace: Result<(), ErrorNucleo> = std::thread::scope(|s| {
+        // Hilo 1: Consulta principal a ACE (onze_center) para estados 9, 10, 11 (AMBA + AMBA<->CBA)
+        let h_ace = s.spawn(|| -> Result<(Vec<EnvioInterfarmaciaCrudo>, Vec<LineaInterfarmaciaCruda>), ErrorNucleo> {
+            let (mut conn, _) = conectar_mysql_sucursal(config)?;
+            let _ = conn.query_drop("SET NAMES utf8mb4");
 
-    let filas_envios: Vec<Row> = conn
-        .exec(sql_envios, (desde_fecha,))
-        .map_err(|_| ErrorNucleo::SinConexion)?;
+            let sql_envios = "\
+                SELECT \
+                    e.IDEnvio AS id_envio, \
+                    e.IDEnvioGlobal AS id_envio_global, \
+                    TRIM(CONCAT(IFNULL(DATE_FORMAT(e.FechaEnvio, '%Y-%m-%d'), ''), ' ', IFNULL(TIME_FORMAT(e.HoraEnvio, '%H:%i'), '00:00'))) AS fecha_envio, \
+                    CASE WHEN e.FechaRecepcion IS NULL THEN '' ELSE TRIM(CONCAT(DATE_FORMAT(e.FechaRecepcion, '%Y-%m-%d'), ' ', IFNULL(TIME_FORMAT(e.HoraRecepcion, '%H:%i'), '00:00'))) END AS fecha_recepcion, \
+                    IFNULL(e.Descripcion, '') AS descripcion, \
+                    IFNULL(e.SucOrigen, 0) AS suc_origen, \
+                    IFNULL(so.NombreFantasia, '') AS origen_nombre, \
+                    IFNULL(e.SucDestino, 0) AS suc_destino, \
+                    IFNULL(sd.NombreFantasia, '') AS destino_nombre, \
+                    IFNULL(e.IDEstado, 9) AS id_estado, \
+                    IFNULL(oe.Operador, '') AS operador_envio, \
+                    IFNULL(orx.Operador, '') AS operador_recepcion \
+                FROM envios e \
+                LEFT JOIN sucursales so ON so.Sucursal = e.SucOrigen \
+                LEFT JOIN sucursales sd ON sd.Sucursal = e.SucDestino \
+                LEFT JOIN operadores oe ON oe.IDOperador = e.IDOperador \
+                LEFT JOIN operadores orx ON orx.IDOperador = e.IDOperadorRecepcion \
+                WHERE e.FechaEnvio >= ? \
+                  AND NOT (IFNULL(so.NombreFantasia, '') LIKE 'CBA-%' AND IFNULL(sd.NombreFantasia, '') LIKE 'CBA-%') \
+                ORDER BY e.FechaEnvio DESC, e.IDEnvio DESC";
 
-    let mut envios = Vec::with_capacity(filas_envios.len());
-    for fila in &filas_envios {
-        let id_envio_global = leer_texto(fila, "id_envio_global").parse::<u64>().unwrap_or(0);
-        if id_envio_global == 0 {
-            continue;
-        }
-        envios.push(EnvioInterfarmaciaCrudo {
-            id_envio: leer_texto(fila, "id_envio").parse::<u64>().unwrap_or(0),
-            id_envio_global,
-            fecha_envio: leer_texto(fila, "fecha_envio"),
-            fecha_recepcion: leer_texto_opcional(fila, "fecha_recepcion"),
-            descripcion: leer_texto(fila, "descripcion"),
-            suc_origen: leer_texto(fila, "suc_origen").parse::<i32>().unwrap_or(0),
-            origen_nombre: leer_texto(fila, "origen_nombre"),
-            suc_destino: leer_texto(fila, "suc_destino").parse::<i32>().unwrap_or(0),
-            destino_nombre: leer_texto(fila, "destino_nombre"),
-            id_estado: leer_texto(fila, "id_estado").parse::<i32>().unwrap_or(9),
-            operador_envio: leer_texto(fila, "operador_envio"),
-            operador_recepcion: leer_texto_opcional(fila, "operador_recepcion"),
+            let filas_envios: Vec<Row> = conn
+                .exec(sql_envios, (desde_fecha,))
+                .map_err(|_| ErrorNucleo::SinConexion)?;
+
+            let mut envios = Vec::with_capacity(filas_envios.len());
+            for fila in &filas_envios {
+                let id_envio_global = leer_texto(fila, "id_envio_global").parse::<u64>().unwrap_or(0);
+                if id_envio_global == 0 {
+                    continue;
+                }
+                envios.push(EnvioInterfarmaciaCrudo {
+                    id_envio: leer_texto(fila, "id_envio").parse::<u64>().unwrap_or(0),
+                    id_envio_global,
+                    fecha_envio: leer_texto(fila, "fecha_envio"),
+                    fecha_recepcion: leer_texto_opcional(fila, "fecha_recepcion"),
+                    descripcion: leer_texto(fila, "descripcion"),
+                    suc_origen: leer_texto(fila, "suc_origen").parse::<i32>().unwrap_or(0),
+                    origen_nombre: leer_texto(fila, "origen_nombre"),
+                    suc_destino: leer_texto(fila, "suc_destino").parse::<i32>().unwrap_or(0),
+                    destino_nombre: leer_texto(fila, "destino_nombre"),
+                    id_estado: leer_texto(fila, "id_estado").parse::<i32>().unwrap_or(9),
+                    operador_envio: leer_texto(fila, "operador_envio"),
+                    operador_recepcion: leer_texto_opcional(fila, "operador_recepcion"),
+                });
+            }
+
+            let sql_lineas = "\
+                SELECT \
+                    e.IDEnvioGlobal AS id_envio_global, \
+                    IFNULL(el.Orden, 0) AS orden, \
+                    IFNULL(el.IDProducto, 0) AS id_producto, \
+                    IFNULL(m.codebar, '') AS ean, \
+                    TRIM(CONCAT(IFNULL(m.Producto, ''), ' ', IFNULL(m.Presentaci, ''))) AS producto, \
+                    IFNULL(l.Laborato, '') AS laboratorio, \
+                    IFNULL(r.Rubro, '') AS rubro, \
+                    IFNULL(el.Cantidad, 0) AS cant_env, \
+                    el.CantidadRecibida AS cant_rec, \
+                    IFNULL(el.CostoPPP, 0) AS costo_ppp, \
+                    IFNULL(el.LoteVto, '') AS lote_vto, \
+                    IFNULL(DATE_FORMAT(el.LoteFechaVto, '%Y-%m-%d'), '') AS lote_fecha_vto \
+                FROM envioslineas el \
+                JOIN envios e ON e.IDEnvio = el.IDEnvio \
+                LEFT JOIN sucursales so ON so.Sucursal = e.SucOrigen \
+                LEFT JOIN sucursales sd ON sd.Sucursal = e.SucDestino \
+                LEFT JOIN medicamentos m ON m.CodPlex = el.IDProducto \
+                LEFT JOIN laboratorios l ON l.CodLab = m.CodLab \
+                LEFT JOIN rubros r ON r.CodRubro = m.CodRubro \
+                WHERE e.FechaEnvio >= ? \
+                  AND NOT (IFNULL(so.NombreFantasia, '') LIKE 'CBA-%' AND IFNULL(sd.NombreFantasia, '') LIKE 'CBA-%') \
+                ORDER BY e.IDEnvioGlobal, el.Orden";
+
+            let filas_lineas: Vec<Row> = conn
+                .exec(sql_lineas, (desde_fecha,))
+                .map_err(|_| ErrorNucleo::SinConexion)?;
+
+            let mut lineas = Vec::with_capacity(filas_lineas.len());
+            for fila in &filas_lineas {
+                let id_envio_global = leer_texto(fila, "id_envio_global").parse::<u64>().unwrap_or(0);
+                if id_envio_global == 0 {
+                    continue;
+                }
+                let cant_rec = match fila.get_opt::<Value, _>("cant_rec") {
+                    Some(Ok(Value::NULL)) | None => None,
+                    _ => Some(leer_decimal(fila, "cant_rec")),
+                };
+                lineas.push(LineaInterfarmaciaCruda {
+                    id_envio_global,
+                    orden: leer_texto(fila, "orden").parse::<i32>().unwrap_or(0),
+                    id_producto: leer_texto(fila, "id_producto").parse::<u64>().unwrap_or(0),
+                    ean: leer_texto(fila, "ean"),
+                    producto: leer_texto(fila, "producto"),
+                    laboratorio: leer_texto(fila, "laboratorio"),
+                    rubro: leer_texto(fila, "rubro"),
+                    cantidad_enviada: leer_decimal(fila, "cant_env"),
+                    cantidad_recibida: cant_rec,
+                    costo_ppp: leer_decimal(fila, "costo_ppp"),
+                    lote_vto: leer_texto_opcional(fila, "lote_vto"),
+                    lote_fecha_vto: leer_texto_opcional(fila, "lote_fecha_vto"),
+                });
+            }
+
+            Ok((envios, lineas))
         });
+
+        // Hilos paralelos por sucursal AMBA: traer solo pedidos Abiertos (F10 sin F12, IdEstado = 1) con >= 1 SKU
+        let branch_handles: Vec<_> = crate::red::SUCURSALES_OFICIALES
+            .iter()
+            .filter(|suc| suc.id.0 != 1)
+            .map(|suc| {
+                s.spawn(move || -> (Vec<EnvioInterfarmaciaCrudo>, Vec<LineaInterfarmaciaCruda>) {
+                    let mut out_e = Vec::new();
+                    let mut out_l = Vec::new();
+
+                    // Pre-check TCP estricto de 3s para no trabar en sucursales offline
+                    let addr_str = format!("{}:{}", suc.anfitrion_primario, suc.puerto);
+                    let Ok(addr) = addr_str.parse::<std::net::SocketAddr>() else {
+                        return (out_e, out_l);
+                    };
+                    if std::net::TcpStream::connect_timeout(&addr, Duration::from_secs(3)).is_err() {
+                        return (out_e, out_l);
+                    }
+
+                    let mut builder = OptsBuilder::new()
+                        .ip_or_hostname(Some(suc.anfitrion_primario))
+                        .tcp_port(suc.puerto)
+                        .user(Some(config.usuario.as_str()))
+                        .db_name(Some(suc.base_datos))
+                        .tcp_connect_timeout(Some(Duration::from_secs(3)))
+                        .read_timeout(Some(Duration::from_secs(10)));
+                    if let Some(cred) = config.credencial.as_deref() {
+                        if !cred.trim().is_empty() {
+                            builder = builder.pass(Some(cred));
+                        }
+                    }
+                    let Ok(mut conn) = mysql::Conn::new(builder) else {
+                        return (out_e, out_l);
+                    };
+
+                    let sql_open = "\
+                        SELECT \
+                            p.IDPedido AS id_envio, \
+                            IFNULL(NULLIF(p.IDEnvioGlobal, 0), IFNULL(NULLIF(p.NumeroInterno, 0), 0)) AS id_envio_global, \
+                            TRIM(CONCAT(IFNULL(DATE_FORMAT(p.FechaDesde, '%Y-%m-%d'), ''), ' ', IFNULL(TIME_FORMAT(p.HoraDesde, '%H:%i'), '00:00'))) AS fecha_envio, \
+                            IFNULL(p.Descripcion, '') AS descripcion, \
+                            IFNULL(p.SucOrigen, 0) AS suc_origen, \
+                            IFNULL(so.NombreFantasia, '') AS origen_nombre, \
+                            IFNULL(p.SucDestino, 0) AS suc_destino, \
+                            IFNULL(sd.NombreFantasia, '') AS destino_nombre \
+                        FROM pedidos p \
+                        LEFT JOIN sucursales so ON so.IDSucursal = p.SucOrigen \
+                        LEFT JOIN sucursales sd ON sd.IDSucursal = p.SucDestino \
+                        WHERE p.TipoPedido = 'E' \
+                          AND p.IdEstado = 1 \
+                          AND IFNULL(p.StockRef, 'N') = 'N' \
+                          AND p.FechaDesde >= ? \
+                          AND EXISTS (SELECT 1 FROM pedidoslineas pl WHERE pl.IDPedido = p.IDPedido) \
+                        ORDER BY p.FechaDesde DESC, p.IDPedido DESC";
+
+                    let Ok(open_rows) = conn.exec::<Row, _, _>(sql_open, (desde_fecha,)) else {
+                        return (out_e, out_l);
+                    };
+                    if open_rows.is_empty() {
+                        return (out_e, out_l);
+                    }
+
+                    let mut ped_to_global: std::collections::HashMap<u64, u64> = std::collections::HashMap::new();
+                    let mut ped_ids: Vec<u64> = Vec::with_capacity(open_rows.len());
+
+                    for fila in &open_rows {
+                        let id_ped = leer_texto(fila, "id_envio").parse::<u64>().unwrap_or(0);
+                        if id_ped == 0 {
+                            continue;
+                        }
+                        let raw_glob = leer_texto(fila, "id_envio_global").parse::<u64>().unwrap_or(0);
+                        let id_glob = if raw_glob > 0 {
+                            raw_glob
+                        } else {
+                            u64::from(suc.id.0) * 10_000_000 + id_ped
+                        };
+                        let suc_ori = leer_texto(fila, "suc_origen").parse::<i32>().unwrap_or(suc.id.0 as i32);
+                        let ori_nom = leer_texto_opcional(fila, "origen_nombre")
+                            .unwrap_or_else(|| suc.nombre.to_owned());
+                        let suc_dest = leer_texto(fila, "suc_destino").parse::<i32>().unwrap_or(0);
+                        let dest_nom = leer_texto(fila, "destino_nombre");
+
+                        ped_ids.push(id_ped);
+                        ped_to_global.insert(id_ped, id_glob);
+
+                        out_e.push(EnvioInterfarmaciaCrudo {
+                            id_envio: id_ped,
+                            id_envio_global: id_glob,
+                            fecha_envio: leer_texto(fila, "fecha_envio"),
+                            fecha_recepcion: None,
+                            descripcion: leer_texto(fila, "descripcion"),
+                            suc_origen: suc_ori,
+                            origen_nombre: ori_nom,
+                            suc_destino: suc_dest,
+                            destino_nombre: dest_nom,
+                            id_estado: 1,
+                            operador_envio: String::from("Pendiente (F10 sin F12)"),
+                            operador_recepcion: None,
+                        });
+                    }
+
+                    if !ped_ids.is_empty() {
+                        let in_list = ped_ids.iter().map(|id| id.to_string()).collect::<Vec<_>>().join(",");
+                        let sql_pl = format!(
+                            "SELECT \
+                                pl.IDPedido AS id_ped, \
+                                IFNULL(pl.Orden, 0) AS orden, \
+                                IFNULL(pl.IDProducto, 0) AS id_producto, \
+                                IFNULL(pr.Codebar, '') AS ean, \
+                                TRIM(CONCAT(IFNULL(pr.Producto, ''), ' ', IFNULL(pr.Presentacion, ''))) AS producto, \
+                                IFNULL(l.Nombre, '') AS laboratorio, \
+                                IFNULL(r.Nombre, '') AS rubro, \
+                                IFNULL(pl.Cantidad, 0) AS cant_env, \
+                                IFNULL(NULLIF(pr.costoPPP, 0), IFNULL(pl.UltimoCosto, IFNULL(pr.Costo, 0))) AS costo_ppp, \
+                                IFNULL(pl.LoteVto, '') AS lote_vto, \
+                                IFNULL(DATE_FORMAT(pl.LoteFechaVto, '%Y-%m-%d'), '') AS lote_fecha_vto \
+                             FROM pedidoslineas pl \
+                             LEFT JOIN productos pr ON pr.IDProducto = pl.IDProducto \
+                             LEFT JOIN laboratorios l ON l.IDLaboratorio = pr.IDLaboratorio \
+                             LEFT JOIN rubros r ON r.IDRubro = pr.IDRubro \
+                             WHERE pl.IDPedido IN ({}) \
+                             ORDER BY pl.IDPedido, pl.Orden",
+                            in_list
+                        );
+                        if let Ok(pl_rows) = conn.query::<Row, _>(sql_pl) {
+                            for fila in &pl_rows {
+                                let id_ped = leer_texto(fila, "id_ped").parse::<u64>().unwrap_or(0);
+                                let Some(&id_glob) = ped_to_global.get(&id_ped) else {
+                                    continue;
+                                };
+                                out_l.push(LineaInterfarmaciaCruda {
+                                    id_envio_global: id_glob,
+                                    orden: leer_texto(fila, "orden").parse::<i32>().unwrap_or(0),
+                                    id_producto: leer_texto(fila, "id_producto").parse::<u64>().unwrap_or(0),
+                                    ean: leer_texto(fila, "ean"),
+                                    producto: leer_texto(fila, "producto"),
+                                    laboratorio: leer_texto(fila, "laboratorio"),
+                                    rubro: leer_texto(fila, "rubro"),
+                                    cantidad_enviada: leer_decimal(fila, "cant_env"),
+                                    cantidad_recibida: None,
+                                    costo_ppp: leer_decimal(fila, "costo_ppp"),
+                                    lote_vto: leer_texto_opcional(fila, "lote_vto"),
+                                    lote_fecha_vto: leer_texto_opcional(fila, "lote_fecha_vto"),
+                                });
+                            }
+                        }
+                    }
+
+                    (out_e, out_l)
+                })
+            })
+            .collect();
+
+        let (ea, la) = h_ace.join().map_err(|_| ErrorNucleo::SinConexion)??;
+        envios_ace = ea;
+        lineas_ace = la;
+
+        for h in branch_handles {
+            if let Ok((eo, lo)) = h.join() {
+                envios_abiertos.extend(eo);
+                lineas_abiertas.extend(lo);
+            }
+        }
+        Ok(())
+    });
+
+    res_ace?;
+
+    // Deduplicar: si un envio ya esta en ACE (confirmado F12), ACE tiene prioridad
+    let mut seen_globals: HashSet<u64> = envios_ace.iter().map(|e| e.id_envio_global).collect();
+    let mut envios = envios_ace;
+    let mut lineas = lineas_ace;
+
+    let mut allowed_open_globals: HashSet<u64> = HashSet::new();
+    for e in envios_abiertos {
+        if seen_globals.insert(e.id_envio_global) {
+            allowed_open_globals.insert(e.id_envio_global);
+            envios.push(e);
+        }
+    }
+    for ln in lineas_abiertas {
+        if allowed_open_globals.contains(&ln.id_envio_global) {
+            lineas.push(ln);
+        }
     }
 
-    let sql_lineas = "\
-        SELECT \
-            e.IDEnvioGlobal AS id_envio_global, \
-            IFNULL(el.Orden, 0) AS orden, \
-            IFNULL(el.IDProducto, 0) AS id_producto, \
-            IFNULL(m.codebar, '') AS ean, \
-            TRIM(CONCAT(IFNULL(m.Producto, ''), ' ', IFNULL(m.Presentaci, ''))) AS producto, \
-            IFNULL(l.Laborato, '') AS laboratorio, \
-            IFNULL(r.Rubro, '') AS rubro, \
-            IFNULL(el.Cantidad, 0) AS cant_env, \
-            el.CantidadRecibida AS cant_rec, \
-            IFNULL(el.CostoPPP, 0) AS costo_ppp, \
-            IFNULL(el.LoteVto, '') AS lote_vto, \
-            IFNULL(DATE_FORMAT(el.LoteFechaVto, '%Y-%m-%d'), '') AS lote_fecha_vto \
-        FROM envioslineas el \
-        JOIN envios e ON e.IDEnvio = el.IDEnvio \
-        LEFT JOIN medicamentos m ON m.CodPlex = el.IDProducto \
-        LEFT JOIN laboratorios l ON l.CodLab = m.CodLab \
-        LEFT JOIN rubros r ON r.CodRubro = m.CodRubro \
-        WHERE e.FechaEnvio >= ? \
-        ORDER BY e.IDEnvioGlobal, el.Orden";
-
-    let filas_lineas: Vec<Row> = conn
-        .exec(sql_lineas, (desde_fecha,))
-        .map_err(|_| ErrorNucleo::SinConexion)?;
-
-    let mut lineas = Vec::with_capacity(filas_lineas.len());
-    for fila in &filas_lineas {
-        let id_envio_global = leer_texto(fila, "id_envio_global").parse::<u64>().unwrap_or(0);
-        if id_envio_global == 0 {
-            continue;
-        }
-        let cant_rec = match fila.get_opt::<Value, _>("cant_rec") {
-            Some(Ok(Value::NULL)) | None => None,
-            _ => Some(leer_decimal(fila, "cant_rec")),
-        };
-        lineas.push(LineaInterfarmaciaCruda {
-            id_envio_global,
-            orden: leer_texto(fila, "orden").parse::<i32>().unwrap_or(0),
-            id_producto: leer_texto(fila, "id_producto").parse::<u64>().unwrap_or(0),
-            ean: leer_texto(fila, "ean"),
-            producto: leer_texto(fila, "producto"),
-            laboratorio: leer_texto(fila, "laboratorio"),
-            rubro: leer_texto(fila, "rubro"),
-            cantidad_enviada: leer_decimal(fila, "cant_env"),
-            cantidad_recibida: cant_rec,
-            costo_ppp: leer_decimal(fila, "costo_ppp"),
-            lote_vto: leer_texto_opcional(fila, "lote_vto"),
-            lote_fecha_vto: leer_texto_opcional(fila, "lote_fecha_vto"),
-        });
-    }
+    envios.sort_by(|a, b| b.fecha_envio.cmp(&a.fecha_envio).then(b.id_envio_global.cmp(&a.id_envio_global)));
 
     Ok(ResultadoInterfarmaciasMysql { envios, lineas })
 }

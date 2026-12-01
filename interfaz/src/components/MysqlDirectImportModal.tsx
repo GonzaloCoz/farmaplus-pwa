@@ -115,7 +115,7 @@ export const MysqlDirectImportModal: React.FC<MysqlDirectImportModalProps> = ({
 
     const handleTestConnection = async () => {
         if (!isDesktop) {
-            notify.error('Entorno no compatible', 'Debes abrir la app en Windows Desktop (Tauri) para acceder a MySQL.');
+            notify.error('Entorno no compatible', 'Esta función requiere la aplicación de escritorio.');
             return;
         }
 
@@ -134,10 +134,10 @@ export const MysqlDirectImportModal: React.FC<MysqlDirectImportModalProps> = ({
             });
 
             if (res.success) {
-                notify.success('Conexión Exitosa', `MySQL ${res.server_version || ''} disponible.`);
+                notify.success('Conexión exitosa', 'Servidor disponible.');
                 addLog(`✓ Conexión exitosa. Versión: ${res.server_version || 'N/A'}. Base de datos: ${res.current_database || 'N/A'}`);
             } else {
-                notify.error('Error de Conexión', res.message);
+                notify.error('Error de conexión', 'No se pudo conectar con el servidor.');
                 addLog(`✗ Error: ${res.message}`);
             }
         } catch (e: any) {
@@ -181,7 +181,7 @@ export const MysqlDirectImportModal: React.FC<MysqlDirectImportModalProps> = ({
 
     const handleImportStock = async () => {
         if (!isDesktop) {
-            notify.error('Modo Desktop requerido', 'Ejecuta la app en Tauri para importar desde MySQL.');
+            notify.error('Modo escritorio requerido', 'Esta importación requiere la aplicación de escritorio.');
             return;
         }
 
@@ -194,16 +194,16 @@ export const MysqlDirectImportModal: React.FC<MysqlDirectImportModalProps> = ({
             const result = await fetchMysqlStockDirect(config, customQuery, (l) => addLog(l));
 
             if (result.success && result.products.length > 0) {
-                notify.success('Importación Completa', `Se cargaron ${result.products.length} productos desde MySQL.`);
+                notify.success('Importación completa', `Se cargaron ${result.products.length} productos.`);
                 addLog(`✓ ${result.message}`);
                 onProductsLoaded(result.products);
                 onOpenChange(false);
             } else {
-                notify.warning('Sin Productos', result.message || 'La consulta no retornó productos.');
+                notify.warning('Sin productos', 'No se encontraron productos para importar.');
                 addLog(`⚠ Advertencia: ${result.message}`);
             }
         } catch (e: any) {
-            notify.error('Error de Importación', e?.message || 'Fallo al consultar stock en MySQL');
+            notify.error('Error de importación', 'No se pudo consultar el stock.');
             addLog(`✗ Error crítico: ${e?.message}`);
         } finally {
             setIsImporting(false);

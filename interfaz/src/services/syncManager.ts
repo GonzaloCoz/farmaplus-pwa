@@ -836,8 +836,7 @@ export class SyncManager {
             sessionId,
             itemsToUpsert = [],
             deviceFileRow,
-            auditLogPayload,
-            notificationPayload
+            auditLogPayload
         } = data || {};
 
         if (Array.isArray(itemsToUpsert) && itemsToUpsert.length > 0) {
@@ -859,11 +858,6 @@ export class SyncManager {
         if (auditLogPayload) {
             const { error: auditErr } = await supabase.from('audit_logs').insert(auditLogPayload);
             if (auditErr) throw auditErr;
-        }
-
-        if (notificationPayload) {
-            const { error: notifErr } = await supabase.from('notifications').insert(notificationPayload);
-            if (notifErr) throw notifErr;
         }
     }
 

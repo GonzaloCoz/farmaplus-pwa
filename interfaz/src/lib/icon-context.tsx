@@ -92,8 +92,8 @@ import {
 // common cue), so an icon from another library should forward both to its
 // `<svg>`. A filled icon set ignores them and simply loses that cue.
 export interface IconComponentProps {
-  size?: number;
-  strokeWidth?: number;
+  size?: number | string;
+  strokeWidth?: number | string;
   className?: string;
 }
 

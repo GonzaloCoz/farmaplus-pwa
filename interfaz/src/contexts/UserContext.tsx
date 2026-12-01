@@ -30,12 +30,48 @@ interface UserContextType {
 
 const UserContext = createContext<UserContextType | undefined>(undefined);
 
+function isInvalidSessionError(error: any): boolean {
+    if (!error) return false;
+    const status = Number(error.status ?? error.statusCode ?? 0);
+    if (status === 401 || status === 403) return true;
+    const name = String(error.name || '').toLowerCase();
+    const msg = String(error.message || '').toLowerCase();
+    const code = String(error.code || '').toLowerCase();
+    if (name.includes('authsessionmissing')) return true;
+    return (
+        code === 'session_not_found' ||
+        code === 'refresh_token_not_found' ||
+        code === 'bad_jwt' ||
+        code === 'user_not_found' ||
+        msg.includes('auth session missing') ||
+        msg.includes('invalid jwt') ||
+        msg.includes('jwt expired') ||
+        msg.includes('invalid refresh token') ||
+        msg.includes('refresh token not found') ||
+        msg.includes('session from session_id claim') ||
+        msg.includes('user from sub claim')
+    );
+}
+
 export function UserProvider({ children }: { children: React.ReactNode }) {
     const [user, setUser] = useState<User | null>(null);
     const [isLoading, setIsLoading] = useState(true);
     const [allBranches, setAllBranches] = useState<string[]>([]);
 
     useEffect(() => {
+        let cancelled = false;
+
+        const clearGhostSession = (showNotice: boolean) => {
+            if (cancelled) return;
+            const hadStored = Boolean(localStorage.getItem('farmaplus_user'));
+            setUser(null);
+            localStorage.removeItem('farmaplus_user');
+            void supabase.auth.signOut({ scope: 'local' }).catch(() => {});
+            if (showNotice && hadStored) {
+                notify.warning("Sesión expirada", "Volvé a iniciar sesión para continuar.", { id: 'session-expired' });
+            }
+        };
+
         const storedUser = localStorage.getItem('farmaplus_user');
         let parsedStored: User | null = null;
         if (storedUser) {
@@ -48,12 +84,38 @@ export function UserProvider({ children }: { children: React.ReactNode }) {
         }
         setIsLoading(false);
 
-        // Revalidar rol, permisos y sucursal contra la sesión real de Supabase (Mitigación CF-07)
+        // Revalidar sesión, rol, permisos y sucursal (evita sesiones fantasma en localStorage)
         if (parsedStored) {
             (async () => {
                 try {
+                    // 1. Verificación local inmediata de sesión (funciona incluso sin internet)
+                    const { data: sessionData, error: sessionError } = await supabase.auth.getSession();
+                    if (sessionError && isInvalidSessionError(sessionError)) {
+                        clearGhostSession(true);
+                        return;
+                    }
+                    if (!sessionData?.session) {
+                        clearGhostSession(true);
+                        return;
+                    }
+
+                    // Si el dispositivo está offline, conservar sesión local válida para el Colector
+                    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+                        return;
+                    }
+
+                    // 2. Verificación remota contra el servidor de autenticación
                     const { data: authData, error: authError } = await supabase.auth.getUser();
-                    if (authError || !authData?.user) return;
+                    if (authError) {
+                        if (isInvalidSessionError(authError)) {
+                            clearGhostSession(true);
+                        }
+                        return;
+                    }
+                    if (!authData?.user) {
+                        clearGhostSession(true);
+                        return;
+                    }
 
                     const { data: profileData, error: profileError } = await supabase
                         .from('profiles')
@@ -61,12 +123,20 @@ export function UserProvider({ children }: { children: React.ReactNode }) {
                         .eq('id', authData.user.id)
                         .maybeSingle();
 
-                    if (profileError || !profileData) return;
+                    if (profileError) {
+                        if (isInvalidSessionError(profileError)) {
+                            clearGhostSession(true);
+                        }
+                        return;
+                    }
+                    if (!profileData) {
+                        clearGhostSession(true);
+                        return;
+                    }
                     const profile = profileData as any;
 
                     if (profile.active === false && profile.role !== 'admin') {
-                        setUser(null);
-                        localStorage.removeItem('farmaplus_user');
+                        clearGhostSession(false);
                         await supabase.auth.signOut();
                         return;
                     }
@@ -107,16 +177,38 @@ export function UserProvider({ children }: { children: React.ReactNode }) {
                             || (profile.avatar_mode === 'photo' || profile.avatar_mode === 'initials' ? profile.avatar_mode : parsedStored?.avatarMode)
                     };
 
+                    if (cancelled) return;
                     const serializedVerified = JSON.stringify(verifiedUser);
                     if (serializedVerified !== storedUser) {
                         setUser(verifiedUser);
                         localStorage.setItem('farmaplus_user', serializedVerified);
                     }
                 } catch (err) {
-                    console.warn("[UserContext] No se pudo revalidar perfil en segundo plano:", err);
+                    if (isInvalidSessionError(err)) {
+                        clearGhostSession(true);
+                    } else {
+                        console.warn("[UserContext] No se pudo revalidar perfil en segundo plano:", err);
+                    }
                 }
             })();
         }
+
+        // Escuchar cierres/expiraciones de sesión en tiempo real (otra pestaña o refresh fallido)
+        const { data: authListener } = supabase.auth.onAuthStateChange((event, session) => {
+            if (cancelled) return;
+            if (event === 'SIGNED_OUT' || (!session && event === 'TOKEN_REFRESHED')) {
+                if (localStorage.getItem('farmaplus_user')) {
+                    clearGhostSession(true);
+                } else {
+                    setUser(null);
+                }
+            }
+        });
+
+        return () => {
+            cancelled = true;
+            authListener?.subscription?.unsubscribe();
+        };
     }, []);
 
     useEffect(() => {

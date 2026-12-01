@@ -6,8 +6,7 @@ export type Permission =
     | 'EDIT_SETTINGS'
     | 'IMPERSONATE_BRANCH'
     | 'EDIT_DASHBOARD_LAYOUT'
-    | 'MANAGE_USERS'  // Special for gcoz
-    | 'USE_AI_CHAT';  // Only enabled for gcoz
+    | 'MANAGE_USERS'; // Special for gcoz
 
 export const ROLE_PERMISSIONS: Record<string, Permission[]> = {
     'admin': [
@@ -27,11 +26,6 @@ export const ROLE_PERMISSIONS: Record<string, Permission[]> = {
 
 export function hasPermission(user: User | null, permission: Permission): boolean {
     if (!user) return false;
-
-    // AI Chat is only enabled for gcoz
-    if (permission === 'USE_AI_CHAT') {
-        return user.username.toLowerCase() === 'gcoz';
-    }
 
     // 1. Check if user has specific permission overrides
     if (user.permissions && user.permissions.length > 0) {

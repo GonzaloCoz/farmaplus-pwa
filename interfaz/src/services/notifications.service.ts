@@ -90,7 +90,7 @@ export const notificationService = {
         if (senderId) {
             await supabase.from('notifications').insert({
                 user_id: senderId,
-                title: `📤 Anuncio enviado a ${branchName}`,
+                title: `Anuncio enviado a ${branchName}`,
                 message: notification.message,
                 type: 'info',
                 category: 'ENVIADO',

@@ -780,7 +780,7 @@ export function useInventoryUpload({ labName, branchName, currentItems, onItemsU
             await cyclicInventoryService.purgeAndSaveLabInventory(branchName, labName, finalItems);
             
             if (addedCount > 0 || updatedCount > 0) {
-                notify.success("Importación Plex25", `Se sincronizaron ${addedCount + updatedCount} productos desde el Launcher.`);
+                notify.success("Importación completada", `Se sincronizaron ${addedCount + updatedCount} productos.`);
             }
         } catch (error) {
             console.error("Error in handleElectronImport:", error);

@@ -1,6 +1,7 @@
 "use client";
 
 import { startTransition, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import {
   useDataTable,
   DataTable,
@@ -26,6 +27,8 @@ import Cancel01Icon from "@hugeicons/core-free-icons/Cancel01Icon";
 import CheckIcon from "@hugeicons/core-free-icons/CheckIcon";
 import Clock05Icon from "@hugeicons/core-free-icons/Clock05Icon";
 import SearchCheckIcon from "@hugeicons/core-free-icons/SearchCheckIcon";
+import Xls01Icon from "@hugeicons/core-free-icons/Xls01Icon";
+import * as XLSX from "xlsx";
 import { useIcons } from "@/lib/icon-context";
 import { useShape } from "@/lib/shape-context";
 import { typeClass, useSize } from "@/lib/size-context";
@@ -43,372 +46,13 @@ import type { Row } from "@tanstack/react-table";
 
 export type { EstadoInterfarmacia, InterfarmaciaRow };
 
-// Datos de muestra alineados al modelo real de onze_center.envios / envioslineas
-const MOCK_ROWS: InterfarmaciaRow[] = [
-  {
-    id: "300006696",
-    nroEnvio: "300006696",
-    fechaRecepcion: "",
-    sucursalOrigen: "Villa del Parque",
-    sucursalDestino: "Devoto",
-    estado: "En tránsito",
-    totalSkus: 14,
-    unidadesEnviadas: 38,
-    unidadesRecibidas: null,
-    fechaEnvio: "2026-11-20 18:21",
-    usuarioEnvio: "SCIGLIANODELA",
-    usuarioRecepcion: null,
-    tags: ["Sin recepción", "Hoy"],
-    observacion: "Reposición urgente de medicamentos éticos y perfumería.",
-  },
-  {
-    id: "260009124",
-    nroEnvio: "260009124",
-    fechaRecepcion: "",
-    sucursalOrigen: "Belgrano VI",
-    sucursalDestino: "Belgrano VII",
-    estado: "En tránsito",
-    totalSkus: 9,
-    unidadesEnviadas: 21,
-    unidadesRecibidas: null,
-    fechaEnvio: "2026-11-18 14:35",
-    usuarioEnvio: "MARTINEZLUIS",
-    usuarioRecepcion: null,
-    tags: ["Sin recepción", "+48 hs"],
-    observacion: "Pendiente de recepción en sucursal destino.",
-  },
-  {
-    id: "400003310",
-    nroEnvio: "400003310",
-    fechaRecepcion: "2026-11-19 16:48",
-    sucursalOrigen: "Villa Crespo",
-    sucursalDestino: "Palermo",
-    estado: "Con diferencia",
-    totalSkus: 18,
-    unidadesEnviadas: 54,
-    unidadesRecibidas: 51,
-    fechaEnvio: "2026-11-19 13:15",
-    usuarioEnvio: "GOMEZCARLA",
-    usuarioRecepcion: "PEREZSOFIA",
-    tags: ["Faltante (-3 u.)", "Revisar"],
-    observacion: "Faltaron 3 unidades de Sertal Compuesto VL al abrir la caja.",
-  },
-  {
-    id: "530021143",
-    nroEnvio: "530021143",
-    fechaRecepcion: "2026-11-19 12:33",
-    sucursalOrigen: "Belgrano VII",
-    sucursalDestino: "Recoleta",
-    estado: "Recibido",
-    totalSkus: 22,
-    unidadesEnviadas: 65,
-    unidadesRecibidas: 65,
-    fechaEnvio: "2026-11-19 12:15",
-    usuarioEnvio: "PEREZSOFIA",
-    usuarioRecepcion: "ACOSTATOMAS",
-    tags: ["Completo"],
-    observacion: "Recepción confirmada sin diferencias en Plex.",
-  },
-  {
-    id: "240001905",
-    nroEnvio: "240001905",
-    fechaRecepcion: "",
-    sucursalOrigen: "Beccar",
-    sucursalDestino: "San Isidro",
-    estado: "En tránsito",
-    totalSkus: 6,
-    unidadesEnviadas: 12,
-    unidadesRecibidas: null,
-    fechaEnvio: "2026-11-17 11:20",
-    usuarioEnvio: "RODRIGUEZANA",
-    usuarioRecepcion: null,
-    tags: ["Sin recepción", "+72 hs", "Psicotrópicos"],
-    observacion: "Alerta de demora: supera las 72 hs sin recepción registrada.",
-  },
-  {
-    id: "200008451",
-    nroEnvio: "200008451",
-    fechaRecepcion: "2026-11-18 17:05",
-    sucursalOrigen: "Caballito",
-    sucursalDestino: "Flores",
-    estado: "Auditado",
-    totalSkus: 11,
-    unidadesEnviadas: 27,
-    unidadesRecibidas: 27,
-    fechaEnvio: "2026-11-18 15:10",
-    usuarioEnvio: "DIAZMARCOS",
-    usuarioRecepcion: "TORRESLUCIA",
-    tags: ["Auditado", "Jorge Gallegos"],
-    observacion: "Controlado y cerrado por auditoría de interfarmacias.",
-  },
-  {
-    id: "540005109",
-    nroEnvio: "540005109",
-    fechaRecepcion: "2026-11-19 14:12",
-    sucursalOrigen: "Palermo II",
-    sucursalDestino: "Palermo III",
-    estado: "Recibido",
-    totalSkus: 8,
-    unidadesEnviadas: 19,
-    unidadesRecibidas: 19,
-    fechaEnvio: "2026-11-19 13:37",
-    usuarioEnvio: "FERNANDEZJULI",
-    usuarioRecepcion: "GOMEZCARLA",
-    tags: ["Completo"],
-    observacion: "FOLDER DERMO",
-  },
-  {
-    id: "600002218",
-    nroEnvio: "600002218",
-    fechaRecepcion: "",
-    sucursalOrigen: "Chacarita",
-    sucursalDestino: "Colegiales",
-    estado: "En tránsito",
-    totalSkus: 5,
-    unidadesEnviadas: 15,
-    unidadesRecibidas: null,
-    fechaEnvio: "2026-11-20 11:05",
-    usuarioEnvio: "LOPEZNAHUEL",
-    usuarioRecepcion: null,
-    tags: ["Sin recepción", "Hoy"],
-    observacion: "Despachado en primer turno de cadetería.",
-  },
-  {
-    id: "70006033",
-    nroEnvio: "70006033",
-    fechaRecepcion: "2026-11-18 19:22",
-    sucursalOrigen: "Belgrano",
-    sucursalDestino: "Núñez",
-    estado: "Con diferencia",
-    totalSkus: 16,
-    unidadesEnviadas: 42,
-    unidadesRecibidas: 41,
-    fechaEnvio: "2026-11-18 16:40",
-    usuarioEnvio: "SANCHEZPAULA",
-    usuarioRecepcion: "CAROLCAMILA",
-    tags: ["Faltante (-1 u.)", "Pendiente descargo"],
-    observacion: "Diferencia de 1 unidad en Actron 600 x 20; se consultó a origen.",
-  },
-  {
-    id: "130009512",
-    nroEnvio: "130009512",
-    fechaRecepcion: "2026-11-17 18:14",
-    sucursalOrigen: "Recoleta III",
-    sucursalDestino: "Recoleta IV",
-    estado: "Auditado",
-    totalSkus: 25,
-    unidadesEnviadas: 80,
-    unidadesRecibidas: 80,
-    fechaEnvio: "2026-11-17 16:02",
-    usuarioEnvio: "SILVAGABRIEL",
-    usuarioRecepcion: "DIAZMARCOS",
-    tags: ["Auditado", "Jorge Gallegos"],
-    observacion: "Transferencia de sobrestock validada sin observaciones.",
-  },
-  {
-    id: "290003874",
-    nroEnvio: "290003874",
-    fechaRecepcion: "2026-11-19 15:40",
-    sucursalOrigen: "Villa Urquiza",
-    sucursalDestino: "Villa Urquiza II",
-    estado: "Recibido",
-    totalSkus: 10,
-    unidadesEnviadas: 24,
-    unidadesRecibidas: 24,
-    fechaEnvio: "2026-11-19 14:55",
-    usuarioEnvio: "TORRESLUCIA",
-    usuarioRecepcion: "MORALESDIEGO",
-    tags: ["Completo"],
-    observacion: "Recibido en el mismo día.",
-  },
-  {
-    id: "360004490",
-    nroEnvio: "360004490",
-    fechaRecepcion: "",
-    sucursalOrigen: "Berazategui",
-    sucursalDestino: "Quilmes",
-    estado: "En tránsito",
-    totalSkus: 12,
-    unidadesEnviadas: 33,
-    unidadesRecibidas: null,
-    fechaEnvio: "2026-11-20 10:18",
-    usuarioEnvio: "MORALESDIEGO",
-    usuarioRecepcion: null,
-    tags: ["Sin recepción", "Hoy"],
-    observacion: "En camino con logística zona sur.",
-  },
-];
-
-const EXTRA_SUCURSALES = [
-  [17, "Retiro"], [15, "Palermo"], [22, "Flores"], [21, "Caballito II"],
-  [18, "Núñez"], [11, "Pompeya"], [10, "Recoleta"], [12, "Devoto"],
-  [25, "San Isidro II"], [9, "Caballito III"], [24, "Beccar"], [26, "Belgrano VI"],
-  [27, "Microcentro"], [5, "Recoleta IV"], [13, "Recoleta III"], [20, "Caballito"],
-  [37, "Quilmes"], [30, "Villa del Parque"], [29, "Villa Urquiza"], [28, "Belgrano V"],
-  [23, "San Isidro"], [36, "Berazategui"], [32, "Villa Urquiza III"], [46, "San Miguel"],
-  [40, "Villa Crespo"], [48, "Parque Centenario"], [49, "Pilar"], [38, "Belgrano IV"],
-  [45, "Villa Ballester II"], [55, "Belgrano VIII"], [54, "Palermo II"], [59, "Palermo III"],
-  [58, "Villa Luro"], [60, "Chacarita"], [61, "González Catán"], [65, "Boedo"],
-  [63, "Ramos Mejía II"], [62, "Morón"], [64, "Ramos Mejía"], [66, "Devoto II"],
-  [53, "Belgrano VII"], [75, "Devoto III"], [74, "Palermo IV"], [56, "Caballito IV"],
-] as const;
-
-const EXTRA_USERS = [
-  "SCIGLIANODELA", "DELCARPIOCARLO", "KAHALEIARA", "MARTINEZLUIS",
-  "GOMEZCARLA", "PEREZSOFIA", "DIAZMARCOS", "LOPEZNAHUEL",
-  "SANCHEZPAULA", "TORRESLUCIA", "MORALESDIEGO", "FERNANDEZJULI",
-];
-
-const EXTRA_OBS: Record<EstadoInterfarmacia, string[]> = {
-  "En tránsito": [
-    "Despachado por cadetería interna, aguardando confirmación en destino.",
-    "Reposición de faltante solicitada por zonal.",
-    "FOLDER DERMO",
-    "Pendiente de recepción en sucursal destino.",
-  ],
-  "Recibido": [
-    "Recepción confirmada sin diferencias en Plex.",
-    "Ingresado en el mismo día por turno tarde.",
-    "Controlado al abrir bulto, cantidades exactas.",
-    "Transferencia cerrada correctamente en destino.",
-  ],
-  "Con diferencia": [
-    "Diferencia al controlar bulto; se pidió revisión a sucursal origen.",
-    "Faltó mercadería en el envío, pendiente de regularización.",
-    "Unidades recibidas menores al envío original.",
-  ],
-  "Auditado": [
-    "Validado y cerrado por auditoría de interfarmacias.",
-    "Controlado sin desvíos por Jorge Gallegos.",
-    "Seguimiento documentado y cierre conforme.",
-  ],
-  "Anulado": [
-    "Envío anulado en sucursal origen.",
-  ],
-};
-
-const GENERATED_ROWS: InterfarmaciaRow[] = Array.from({ length: 53 }, (_, i) => {
-  const [oriId, oriName] = EXTRA_SUCURSALES[(i * 7 + 3) % EXTRA_SUCURSALES.length];
-  const [, desName] = EXTRA_SUCURSALES[(i * 11 + 13) % EXTRA_SUCURSALES.length === (i * 7 + 3) % EXTRA_SUCURSALES.length ? (i * 11 + 14) % EXTRA_SUCURSALES.length : (i * 11 + 13) % EXTRA_SUCURSALES.length];
-  const estados: EstadoInterfarmacia[] = ["Recibido", "En tránsito", "Recibido", "Auditado", "En tránsito", "Con diferencia", "Recibido", "Auditado"];
-  const estado = estados[i % estados.length];
-  const day = Math.max(1, 20 - Math.floor((i + 2) / 3));
-  const envHour = 9 + ((i * 5) % 10);
-  const envMin = (i * 13) % 60;
-  const fechaEnvio = `2026-11-${String(day).padStart(2, "0")} ${String(envHour).padStart(2, "0")}:${String(envMin).padStart(2, "0")}`;
-  const recDay = Math.min(20, day + (i % 2));
-  const recHour = recDay === day ? Math.min(21, envHour + 1 + (i % 3)) : 9 + ((i * 3) % 8);
-  const recMin = (envMin + 17 + i * 7) % 60;
-  const fechaRecepcion =
-    estado === "En tránsito"
-      ? ""
-      : `2026-11-${String(recDay).padStart(2, "0")} ${String(recHour).padStart(2, "0")}:${String(recMin).padStart(2, "0")}`;
-  const nroEnvio = `${oriId}${String(5100 + i * 37).padStart(7, "0")}`;
-  const totalSkus = 3 + ((i * 5) % 24);
-  const unidadesEnviadas = totalSkus * 2 + ((i * 3) % 19);
-  const diff = estado === "Con diferencia" ? 1 + (i % 4) : 0;
-  const unidadesRecibidas = estado === "En tránsito" ? null : Math.max(1, unidadesEnviadas - diff);
-  const tags =
-    estado === "En tránsito"
-      ? day <= 17 ? ["Sin recepción", "+72 hs"] : day <= 18 ? ["Sin recepción", "+48 hs"] : ["Sin recepción"]
-      : estado === "Con diferencia"
-        ? [`Faltante (-${diff} u.)`, "Revisar"]
-        : estado === "Auditado"
-          ? ["Auditado", "Jorge Gallegos"]
-          : ["Completo"];
-  const obsList = EXTRA_OBS[estado];
-
-  return {
-    id: nroEnvio,
-    nroEnvio,
-    fechaRecepcion,
-    sucursalOrigen: oriName,
-    sucursalDestino: desName,
-    estado,
-    totalSkus,
-    unidadesEnviadas,
-    unidadesRecibidas,
-    fechaEnvio,
-    usuarioEnvio: EXTRA_USERS[i % EXTRA_USERS.length],
-    usuarioRecepcion: estado === "En tránsito" ? null : EXTRA_USERS[(i + 5) % EXTRA_USERS.length],
-    tags,
-    observacion: obsList[i % obsList.length],
-  };
-});
-
-const SAMPLE_SKUS = [
-  { ean: "7795345124230", idProducto: "1004520118", costoPPP: 8420.5, prod: "SERTAL COMPUESTO VL comp.rec.x 10", lab: "ROEMMERS", rubro: "Medicamentos", tag: "Ético" },
-  { ean: "7793640215622", idProducto: "1011890420", costoPPP: 6190.25, prod: "ACTRON 600 RAPIDA ACCION caps.x 20", lab: "BAYER CONSUMER", rubro: "Medicamentos", tag: "Venta libre" },
-  { ean: "7795338001425", idProducto: "1002910034", costoPPP: 4850.0, prod: "CLONAGIN 0.5 mg comp.x 30", lab: "BALIARDA", rubro: "Medicamentos", tag: "Psicotrópico" },
-  { ean: "7795345011493", idProducto: "1029400157", costoPPP: 14320.8, prod: "SESAREN 50 mg comp.x 30", lab: "ROEMMERS", rubro: "Medicamentos", tag: "Psicotrópico" },
-  { ean: "7796285048761", idProducto: "1049800085", costoPPP: 11240.4, prod: "PROGEST caps.blandas x 30", lab: "ELEA", rubro: "Medicamentos", tag: "Ético" },
-  { ean: "7791293049014", idProducto: "1087120611", costoPPP: 5980.0, prod: "DOVE MASC 1 MINUT REPARACION x 300g", lab: "UNILEVER", rubro: "Perfumería", tag: "Perfumería" },
-  { ean: "7798033010440", idProducto: "1093040209", costoPPP: 1640.9, prod: "FARMAPLUS SOLUCION FISIOLOGICA x 100ml", lab: "SUFARMA", rubro: "Accesorios", tag: "Marca propia" },
-  { ean: "7795327061997", idProducto: "1008740512", costoPPP: 9750.3, prod: "ACIFOL B12 comp.x 60", lab: "DOMÍNGUEZ", rubro: "Medicamentos", tag: "Ético" },
-  { ean: "7702018037865", idProducto: "1075210388", costoPPP: 12890.0, prod: "GILLETTE MACH3 SENSITIVE CART x 2", lab: "NEW PGA S.R.L.", rubro: "Perfumería", tag: "Perfumería" },
-  { ean: "7798074620776", idProducto: "1036180074", costoPPP: 3910.6, prod: "DICLOMAR 75 mg comp.x 10", lab: "CASASCO", rubro: "Medicamentos", tag: "Ético" },
-  { ean: "7796363003828", idProducto: "1052090193", costoPPP: 18450.75, prod: "MONTAIR 10 mg comp.rec.x 30", lab: "BIOTENK", rubro: "Medicamentos", tag: "Trazable" },
-  { ean: "6902395970071", idProducto: "1098450721", costoPPP: 24600.0, prod: "MAYBELLINE SUPERSTAY LUMI MATTE 120", lab: "L'ORÉAL", rubro: "Perfumería", tag: "Dermocosm." },
-];
-
-function buildSkuSubRows(parent: InterfarmaciaRow, seed: number): InterfarmaciaRow[] {
-  const count = Math.min(5, Math.max(3, parent.totalSkus % 6 || 4));
-  let remEnv = parent.unidadesEnviadas;
-  const totalDiff =
-    parent.unidadesRecibidas !== null ? Math.max(0, parent.unidadesEnviadas - parent.unidadesRecibidas) : 0;
-
-  return Array.from({ length: count }, (_, idx) => {
-    const sku = SAMPLE_SKUS[(seed * 3 + idx * 5) % SAMPLE_SKUS.length];
-    const isLast = idx === count - 1;
-    const env = isLast ? Math.max(1, remEnv) : Math.max(1, Math.round(remEnv / (count - idx)));
-    remEnv = Math.max(0, remEnv - env);
-    const itemDiff = idx === 0 && totalDiff > 0 ? Math.min(env, totalDiff) : 0;
-    const rec = parent.unidadesRecibidas === null ? null : Math.max(0, env - itemDiff);
-    const itemEstado: EstadoInterfarmacia =
-      parent.estado === "En tránsito"
-        ? "En tránsito"
-        : itemDiff > 0
-          ? "Con diferencia"
-          : parent.estado === "Auditado"
-            ? "Auditado"
-            : "Recibido";
-
-    return {
-      id: `${parent.id}::${sku.ean}-${idx}`,
-      nroEnvio: sku.ean,
-      idProducto: sku.idProducto,
-      costoPPP: sku.costoPPP,
-      fechaRecepcion: sku.rubro,
-      sucursalOrigen: sku.prod,
-      sucursalDestino: sku.lab,
-      estado: itemEstado,
-      totalSkus: 1,
-      unidadesEnviadas: env,
-      unidadesRecibidas: rec,
-      fechaEnvio: parent.fechaEnvio,
-      usuarioEnvio: parent.usuarioEnvio,
-      usuarioRecepcion: parent.usuarioRecepcion,
-      tags: itemDiff > 0 ? [sku.tag, `Faltante (-${itemDiff} u.)`] : [sku.tag],
-      observacion:
-        itemDiff > 0
-          ? `Faltaron ${itemDiff} u. al controlar bulto (Envío ${parent.nroEnvio}).`
-          : `Lote 26${String.fromCharCode(65 + ((seed + idx) % 12))}${10 + idx} · Vto ${String(1 + ((seed + idx) % 12)).padStart(2, "0")}/2027`,
-      isSubRow: true,
-    };
-  });
-}
-
-const ALL_MOCK_ROWS: InterfarmaciaRow[] = [...MOCK_ROWS, ...GENERATED_ROWS].map((row, idx) => ({
-  ...row,
-  subRows: buildSkuSubRows(row, idx + 1),
-}));
-
-const ESTADO_COLOR: Record<EstadoInterfarmacia, "amber" | "green" | "red" | "blue" | "zinc"> = {
+const ESTADO_COLOR: Record<EstadoInterfarmacia, "amber" | "green" | "red" | "blue" | "gray"> = {
+  "Abierto": "red",
   "En tránsito": "amber",
   "Recibido": "green",
   "Con diferencia": "red",
   "Auditado": "blue",
-  "Anulado": "zinc",
+  "Anulado": "gray",
 };
 
 const ESTADO_OPTIONS = Object.entries(ESTADO_COLOR).map(([value, color]) => ({ value, color }));
@@ -619,12 +263,13 @@ function removeRows(list: InterfarmaciaRow[], ids: readonly string[]): Interfarm
 
 export default function Interfarmacias() {
   const { user } = useUser();
+  const queryClient = useQueryClient();
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
-  const [isLiveData, setIsLiveData] = useState(false);
   const [lastSyncedAt, setLastSyncedAt] = useState<string | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
 
-  const history = useUndoableRows<InterfarmaciaRow>(ALL_MOCK_ROWS, { getId: (r) => r.id });
+  const history = useUndoableRows<InterfarmaciaRow>([], { getId: (r) => r.id });
   const rows = history.rows;
   const { apply, undoTo, stepCount } = history;
   const stepCountRef = useRef(stepCount);
@@ -636,31 +281,38 @@ export default function Interfarmacias() {
     async (manual = false) => {
       if (manual) setRefreshing(true);
       const res = await fetchInterfarmaciasMesActual();
-      if (!res.error && res.rows.length > 0) {
-        const origenLabel = res.source === "plex" ? "Plex (onze_center)" : "Supabase";
+      if (!res.error) {
         startTransition(() => {
-          apply(`Sincronizado desde ${origenLabel}`, () => res.rows);
-          setIsLiveData(true);
+          apply("Sincronización de envíos", () => res.rows);
           setLastSyncedAt(res.lastSyncedAt);
+          setLoadError(null);
+        });
+        void queryClient.invalidateQueries({ queryKey: ["interfarmacias-status-summary"] });
+        if (manual) {
+          if (res.rows.length > 0) {
+            notify.success(
+              "Interfarmacias actualizados",
+              `Se actualizaron ${res.rows.length.toLocaleString("es-AR")} envíos.`
+            );
+          } else {
+            notify.info("Sin envíos", "No hay envíos registrados para el período actual.");
+          }
+        }
+      } else {
+        startTransition(() => {
+          setLoadError("No se pudieron actualizar los envíos.");
         });
         if (manual) {
-          notify.success(
-            "Interfarmacias actualizados",
-            `${res.rows.length.toLocaleString("es-AR")} envíos del mes cargados desde ${origenLabel}.`
+          notify.error(
+            "Error al actualizar",
+            "No se pudieron cargar los envíos. Intentá nuevamente."
           );
         }
-      } else if (manual) {
-        notify.info(
-          "Sin datos sincronizados todavía",
-          res.error
-            ? `No se pudo leer desde Plex ni Supabase (${res.error}).`
-            : "No hay envíos cargados para el mes actual."
-        );
       }
       setRefreshing(false);
       startTransition(() => setLoading(false));
     },
-    [apply]
+    [apply, queryClient]
   );
 
   useEffect(() => {
@@ -690,12 +342,12 @@ export default function Interfarmacias() {
             : r
         )
       );
-      if (isLiveData) {
-        void markInterfarmaciasAudited(ids, user?.id);
-      }
+      void markInterfarmaciasAudited(ids, user?.id).then(() => {
+        void queryClient.invalidateQueries({ queryKey: ["interfarmacias-status-summary"] });
+      });
       showUndoToast(label, () => undoTo(before));
     },
-    [apply, isLiveData, undoTo, user?.id]
+    [apply, queryClient, undoTo, user?.id]
   );
 
   const icons = useIcons();
@@ -785,8 +437,28 @@ export default function Interfarmacias() {
         header: ({ column }) => <DataTableColumnHeader column={column} title="Estado" />,
         cell: ({ row }) => {
           const estado = row.original.estado;
+          if (estado === "Abierto") {
+  return (
+              <span className="inline-flex h-[1lh] min-w-0 items-center gap-1.5 text-foreground">
+                {row.depth > 0 ? (
+                  <HugeiconsIcon
+                    icon={Clock05Icon}
+                    size={15}
+                    strokeWidth={1.75}
+                    className="shrink-0 text-[oklch(0.55_0.16_300)] dark:text-[oklch(0.72_0.16_300)]"
+                  />
+                ) : (
+                  <DuotoneTruckIcon
+                    variant="error"
+                    className="text-[oklch(0.55_0.16_300)] dark:text-[oklch(0.72_0.16_300)]"
+                  />
+                )}
+                <span className="truncate">{estado}</span>
+              </span>
+            );
+          }
           if (estado === "En tránsito") {
-            return (
+  return (
               <span className="inline-flex h-[1lh] min-w-0 items-center gap-1.5 text-foreground">
                 {row.depth > 0 ? (
                   <HugeiconsIcon
@@ -806,7 +478,7 @@ export default function Interfarmacias() {
             );
           }
           if (estado === "Recibido") {
-            return (
+  return (
               <span className="inline-flex h-[1lh] min-w-0 items-center gap-1.5 text-foreground">
                 {row.depth > 0 ? (
                   <HugeiconsIcon
@@ -826,7 +498,7 @@ export default function Interfarmacias() {
             );
           }
           if (estado === "Auditado") {
-            return (
+  return (
               <span className="inline-flex h-[1lh] min-w-0 items-center gap-1.5 text-foreground">
                 {row.depth > 0 ? (
                   <HugeiconsIcon
@@ -846,7 +518,7 @@ export default function Interfarmacias() {
             );
           }
           if (estado === "Anulado") {
-            return (
+  return (
               <span className="inline-flex h-[1lh] min-w-0 items-center gap-1.5 text-muted-foreground">
                 {row.depth > 0 ? (
                   <HugeiconsIcon
@@ -862,7 +534,7 @@ export default function Interfarmacias() {
               </span>
             );
           }
-          return (
+  return (
             <span className="inline-flex h-[1lh] min-w-0 items-center gap-1.5 text-foreground">
               {row.depth > 0 ? (
                 <HugeiconsIcon
@@ -953,7 +625,7 @@ export default function Interfarmacias() {
             : row.original.nroEnvio;
         const copyLabel =
           row.depth > 0 ? (skuCodeMode === "idProducto" ? "Copiar IDProducto" : "Copiar EAN") : "Copiar N° Envío";
-        return (
+  return (
           <>
             <MenuItem
               index={0}
@@ -1018,6 +690,75 @@ export default function Interfarmacias() {
     },
   });
 
+  const handleExportExcel = useCallback(() => {
+    const filteredParents = table
+      .getFilteredRowModel()
+      .rows.map((r) => r.original)
+      .filter((r) => !r.isSubRow);
+
+    if (filteredParents.length === 0) {
+      notify.info("Sin datos para exportar", "No hay envíos visibles con los filtros actuales.");
+      return;
+    }
+
+    const enviosSheet = filteredParents.map((r) => ({
+      "N° Envío": r.nroEnvio,
+      "Origen": r.sucursalOrigen,
+      "Destino": r.sucursalDestino,
+      "Fecha Envío": r.fechaEnvio,
+      "Fecha Recepción": r.fechaRecepcion || "",
+      "Estado": r.estado,
+      "SKUs": r.totalSkus,
+      "Unidades Enviadas": r.unidadesEnviadas,
+      "Unidades Recibidas": r.unidadesRecibidas ?? "",
+      "Diferencia":
+        r.unidadesRecibidas !== null ? r.unidadesRecibidas - r.unidadesEnviadas : "",
+      "Operador Envío": r.usuarioEnvio || "",
+      "Operador Recepción": r.usuarioRecepcion || "",
+      "Observación": r.observacion || "",
+    }));
+
+    const detalleSheet: Array<Record<string, string | number>> = [];
+    for (const parent of filteredParents) {
+      for (const sub of parent.subRows ?? []) {
+        detalleSheet.push({
+          "N° Envío": parent.nroEnvio,
+          "Origen": parent.sucursalOrigen,
+          "Destino": parent.sucursalDestino,
+          "Fecha Envío": parent.fechaEnvio,
+          "Estado Envío": parent.estado,
+          "EAN": sub.nroEnvio,
+          "ID Producto": sub.idProducto || "",
+          "Producto": sub.sucursalOrigen,
+          "Laboratorio": sub.sucursalDestino,
+          "Rubro": sub.fechaRecepcion || "",
+          "Enviadas": sub.unidadesEnviadas,
+          "Recibidas": sub.unidadesRecibidas ?? "",
+          "Diferencia":
+            sub.unidadesRecibidas !== null ? sub.unidadesRecibidas - sub.unidadesEnviadas : "",
+          "Costo PPP": sub.costoPPP ?? 0,
+          "Observación": sub.observacion || "",
+        });
+      }
+    }
+
+    const wb = XLSX.utils.book_new();
+    const wsEnvios = XLSX.utils.json_to_sheet(enviosSheet);
+    XLSX.utils.book_append_sheet(wb, wsEnvios, "Envíos");
+
+    if (detalleSheet.length > 0) {
+      const wsDetalle = XLSX.utils.json_to_sheet(detalleSheet);
+      XLSX.utils.book_append_sheet(wb, wsDetalle, "Detalle SKUs");
+    }
+
+    const today = new Date().toISOString().slice(0, 10);
+    XLSX.writeFile(wb, `Interfarmacias_${today}.xlsx`);
+    notify.success(
+      "Excel exportado",
+      `Se exportaron ${filteredParents.length.toLocaleString("es-AR")} envíos.`
+    );
+  }, [table]);
+
   return (
     <div
       className="flex h-full min-h-0 w-full min-w-0 max-w-full flex-col gap-2 overflow-hidden px-4 py-5 md:px-6"
@@ -1029,18 +770,31 @@ export default function Interfarmacias() {
       }
     >
       <div className="mb-1 flex flex-wrap items-center gap-1">
-        <DataTableTitle table={table}>Interfarmacias</DataTableTitle>
-        {isLiveData && lastSyncedAt ? (
-          <span className="ml-2 text-xs text-muted-foreground tabular-nums">
-            Sincronizado {new Date(lastSyncedAt).toLocaleTimeString("es-AR", { hour: "2-digit", minute: "2-digit" })}
-          </span>
-        ) : (
-          !loading && (
-            <span className="ml-2 text-xs text-muted-foreground">Datos de muestra</span>
-          )
-        )}
+        <div className="flex items-baseline gap-2.5">
+          <DataTableTitle table={table}>Interfarmacias</DataTableTitle>
+          {lastSyncedAt ? (
+            <span className="text-xs text-muted-foreground tabular-nums">
+              Sincronizado {new Date(lastSyncedAt).toLocaleTimeString("es-AR", { hour: "2-digit", minute: "2-digit" })}
+            </span>
+          ) : loadError ? (
+            <span className="text-xs text-destructive" title={loadError}>
+              Sin conexión a datos
+            </span>
+          ) : null}
+        </div>
         <span className="ml-auto" />
         <TooltipGroup>
+          <Tooltip content="Exportar a Excel" side="bottom" hoverable={false}>
+            <Button
+              variant="ghost"
+              size="icon-sm"
+              aria-label="Exportar a Excel"
+              disabled={loading || rows.length === 0}
+              onClick={handleExportExcel}
+            >
+              <HugeiconsIcon icon={Xls01Icon} size={15} strokeWidth={1.7} />
+            </Button>
+          </Tooltip>
           <Tooltip content="Refrescar envíos" side="bottom" hoverable={false}>
             <Button
               variant="ghost"

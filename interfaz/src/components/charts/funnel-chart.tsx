@@ -25,6 +25,8 @@ export interface FunnelStage {
   label: string;
   value: number;
   displayValue?: string;
+  /** Optional explicit percentage (0–100) for the pill badge; defaults to value / max * 100 */
+  percentage?: number;
   /** Override the chart-level color for this segment */
   color?: string;
   /**
@@ -812,7 +814,7 @@ export function FunnelChart({
   if (!first) {
     return null;
   }
-  const max = first.value;
+  const max = Math.max(...data.map((d) => d.value), 1);
   const n = data.length;
   const norms = data.map((d) => d.value / max);
   const horiz = orientation === "horizontal";
@@ -989,7 +991,10 @@ export function FunnelChart({
           {/* Label overlays — one per segment, positioned over each segment cell.
               These are the hover triggers for each segment. */}
           {data.map((stage, i) => {
-            const pct = (stage.value / max) * 100;
+            const pct =
+              stage.percentage !== undefined
+                ? stage.percentage
+                : (stage.value / max) * 100;
             const posStyle: CSSProperties = horiz
               ? {
                   left: (segW + gap) * i,

@@ -480,7 +480,7 @@ export default function PreCount() {
                 } else {
                     // Si ya estamos en una sesión, lo dejamos como pendiente para inyectar
                     setPendingFile({ ...data, laboratory });
-                    notify.info("Archivo de Plex25", `Se detectó un archivo de ${laboratory}. ¿Deseas inyectarlo?`, {
+                    notify.info("Archivo detectado", `Se detectó un archivo de ${laboratory}. ¿Deseas inyectarlo?`, {
                         duration: 10000,
                     });
                 }

@@ -2,6 +2,7 @@ import { motion } from "motion/react";
 import { cn, normalizeString } from "@/lib/utils";
 import { useUser } from "@/contexts/UserContext";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { OnlinePresenceBar } from "./OnlinePresenceBar";
 
 const itemVariants = {
     hidden: { opacity: 0, y: 20 },
@@ -54,10 +55,10 @@ export function DashboardHeader() {
         <motion.div variants={itemVariants} className="space-y-1.5">
             {/* Date */}
             <div className="text-muted-foreground text-xs font-normal">
-                {new Date().toLocaleDateString('es-AR', { weekday: 'long', month: 'short', day: '2-digit', year: 'numeric' })}
+                {new Date().toLocaleDateString('es-AR', { weekday: 'long', month: 'long', day: '2-digit', year: 'numeric' })}
             </div>
 
-            <div className="flex items-center justify-between">
+            <div className="flex flex-wrap items-center justify-between gap-4">
                 <h1 className="text-2xl font-medium tracking-tight text-foreground">
                     {getGreeting()}, {user?.name.split(' ')[0]}
                     {showBranchName && (
@@ -86,6 +87,8 @@ export function DashboardHeader() {
                         return <span className="wave ml-2 select-none" aria-hidden="true">👋</span>;
                     })()}
                 </h1>
+
+                <OnlinePresenceBar />
             </div>
         </motion.div>
     );

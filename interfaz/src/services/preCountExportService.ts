@@ -184,23 +184,6 @@ export const preCountExportService = {
             }
         };
 
-        const notificationPayload = {
-            user_id: 'admin_broadcast',
-            type: 'inventory_batch',
-            category: 'precount',
-            title: `Lote Recibido - ${branchName}`,
-            message: `Se enviaron ${totalUnits} un. (${totalSkus} SKUs) correspondientes a "${inventoryTitle}" (${sectorOrLab})`,
-            is_read: false,
-            metadata: {
-                file_name: fileName,
-                branch_name: branchName,
-                sector: sectorOrLab,
-                total_units: totalUnits,
-                total_skus: totalSkus,
-                device_id: deviceId
-            }
-        };
-
         // 2. Respaldo .txt local inmediato
         preCountExportService.downloadLocalTxt(fileName, items);
 
@@ -214,8 +197,7 @@ export const preCountExportService = {
                     fileName,
                     itemsToUpsert,
                     deviceFileRow,
-                    auditLogPayload,
-                    notificationPayload
+                    auditLogPayload
                 }
             }, { skipFlush: true });
 
@@ -231,7 +213,6 @@ export const preCountExportService = {
         let itemsFailed = false;
         let deviceFileFailed = false;
         let auditFailed = false;
-        let notificationFailed = false;
 
         if (sessionId && itemsToUpsert.length > 0) {
             try {
@@ -278,15 +259,7 @@ export const preCountExportService = {
             console.warn('[preCountExportService] Error guardando audit_logs (encolado):', auditEx);
         }
 
-        try {
-            const { error: notifErr } = await supabase.from('notifications').insert(notificationPayload);
-            if (notifErr) throw notifErr;
-        } catch (notifEx) {
-            notificationFailed = true;
-            console.warn('[preCountExportService] Error guardando notifications (encolado):', notifEx);
-        }
-
-        if (itemsFailed || deviceFileFailed || auditFailed || notificationFailed) {
+        if (itemsFailed || deviceFileFailed || auditFailed) {
             await syncManager.addToQueue({
                 type: 'create',
                 entity: 'batch_export',
@@ -295,8 +268,7 @@ export const preCountExportService = {
                     fileName,
                     itemsToUpsert: itemsFailed ? itemsToUpsert : [],
                     deviceFileRow: deviceFileFailed ? deviceFileRow : undefined,
-                    auditLogPayload: auditFailed ? auditLogPayload : undefined,
-                    notificationPayload: notificationFailed ? notificationPayload : undefined
+                    auditLogPayload: auditFailed ? auditLogPayload : undefined
                 }
             });
         }
@@ -308,7 +280,7 @@ export const preCountExportService = {
                     totalUnits,
                     totalSkus,
                     sectorOrLab,
-                    queuedOffline: itemsFailed || deviceFileFailed || auditFailed || notificationFailed
+                    queuedOffline: itemsFailed || deviceFileFailed || auditFailed
                 }
             }));
         }

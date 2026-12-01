@@ -11,6 +11,7 @@ import { OfflineIndicator } from "@/components/OfflineIndicator";
 import { PageTransition } from "./components/PageTransition";
 import { SnackbarProvider } from "@/contexts/SnackbarContext";
 import { UserProvider, useUser } from "./contexts/UserContext";
+import { syncOnlinePresence } from "@/hooks/useOnlinePresence";
 import { NotificationPreferencesProvider } from "./contexts/NotificationPreferencesContext";
 import { NotificationProvider } from "./contexts/NotificationContext";
 import { hasPermission } from "@/config/permissions";
@@ -423,6 +424,16 @@ const AppRoutes = () => {
   );
 };
 
+const OnlinePresenceSync = () => {
+  const { user } = useUser();
+
+  useEffect(() => {
+    syncOnlinePresence(user);
+  }, [user]);
+
+  return null;
+};
+
 const App = () => {
   useEffect(() => {
     // Inicializar DB inmediatamente al cargar la app
@@ -444,6 +455,7 @@ const App = () => {
           <SnackbarProvider>
             <NotificationPreferencesProvider>
               <UserProvider>
+                <OnlinePresenceSync />
                 <NotificationProvider>
                   <SileoToaster position="bottom-right" options={{ roundness: 12 }} />
                   <OfflineIndicator />

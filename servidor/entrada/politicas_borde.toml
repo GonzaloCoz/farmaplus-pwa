@@ -16,7 +16,7 @@ recarga_por_segundo = 25
 [corte_de_carga]
 umbral_latencia_pg_p95_ms = 150
 ventana_evaluacion_segundos = 10
-rutas_sacrificables = ["/asistente-ia"]
+rutas_sacrificables = []
 rutas_prioritarias = ["/rpc/registrar_asiento_mayor_remoto", "/rpc/registrar_pase_vencimiento_remoto"]
 estado_http_rechazo = 503
 

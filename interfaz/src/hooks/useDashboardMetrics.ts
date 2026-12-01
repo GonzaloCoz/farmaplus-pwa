@@ -259,6 +259,7 @@ export function useDashboardMetrics() {
 
     return {
         inventories,
+        activeInventories,
         config,
         metrics,
         globalProgress,

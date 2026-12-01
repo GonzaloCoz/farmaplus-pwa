@@ -47,6 +47,8 @@ export class SyncManager {
     private autoSaveEnabled = true;
     private enqueueMutex: Promise<void> = Promise.resolve();
     private cleanupConnectivity?: () => void;
+    private handleOffline?: () => void;
+    private handleFlushOnExit?: () => void;
 
     // Timing constants: micro-batching para latencia cercana a 0 y recuperación continua
     private readonly DEBOUNCE_INTERVAL_MS = 300;
@@ -62,16 +64,17 @@ export class SyncManager {
                 void this.onConnectivityRestored();
             });
 
-            window.addEventListener('offline', () => {
+            this.handleOffline = () => {
                 console.log('[SyncManager] Dispositivo sin conexión. Operaciones resguardadas en cola local.');
                 void this.emitCurrentPendingCount();
-            });
+            };
+            window.addEventListener('offline', this.handleOffline);
 
-            const flushOnExit = () => {
+            this.handleFlushOnExit = () => {
                 void this.flushNow();
             };
-            window.addEventListener('beforeunload', flushOnExit);
-            window.addEventListener('pagehide', flushOnExit);
+            window.addEventListener('beforeunload', this.handleFlushOnExit);
+            window.addEventListener('pagehide', this.handleFlushOnExit);
 
             // Recuperar acciones que hayan quedado en 'syncing' por cierre abrupto de pestaña/app
             void this.recoverStuckSyncingActions(true).then(() => {
@@ -103,10 +106,31 @@ export class SyncManager {
      * Libera timers y listeners (útil para desmontaje limpio en tests o reinicios).
      */
     public dispose() {
-        if (this.debounceTimer) clearTimeout(this.debounceTimer);
-        if (this.recurringInterval) clearInterval(this.recurringInterval);
-        if (this.backoffTimer) clearTimeout(this.backoffTimer);
+        if (this.debounceTimer) {
+            clearTimeout(this.debounceTimer);
+            this.debounceTimer = null;
+        }
+        if (this.recurringInterval) {
+            clearInterval(this.recurringInterval);
+            this.recurringInterval = null;
+        }
+        if (this.backoffTimer) {
+            clearTimeout(this.backoffTimer);
+            this.backoffTimer = null;
+        }
         this.cleanupConnectivity?.();
+        this.cleanupConnectivity = undefined;
+        if (typeof window !== 'undefined') {
+            if (this.handleOffline) {
+                window.removeEventListener('offline', this.handleOffline);
+                this.handleOffline = undefined;
+            }
+            if (this.handleFlushOnExit) {
+                window.removeEventListener('beforeunload', this.handleFlushOnExit);
+                window.removeEventListener('pagehide', this.handleFlushOnExit);
+                this.handleFlushOnExit = undefined;
+            }
+        }
     }
 
     /**

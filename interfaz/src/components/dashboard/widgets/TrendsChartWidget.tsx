@@ -17,7 +17,7 @@ import { CounterAnimation } from "@/components/CounterAnimation";
 import * as React from "react";
 import { RefreshCw01 as Loader2 } from '@untitledui/icons';
 import { supabase } from "@/integrations/supabase/client";
-import { useQuery, useQueryClient, keepPreviousData } from "@tanstack/react-query";
+import { useQuery, useQueryClient, keepPreviousData, type QueryClient } from "@tanstack/react-query";
 import { useUser } from "@/contexts/UserContext";
 import { CardHeader, CardTitle } from "@/components/ui/card";
 import { useTheme } from "@/hooks/useTheme";
@@ -27,6 +27,108 @@ import { WidgetSkeleton } from "../WidgetSkeleton";
 
 // Extra top margin so the units badge is never clipped at the top of the chart
 const CHART_TOP_MARGIN = 28;
+const TRENDS_REALTIME_DEBOUNCE_MS = 2000;
+
+interface TrendsSharedChannelEntry {
+  channel: ReturnType<typeof supabase.channel>;
+  subscribers: Map<symbol, { queryClient: QueryClient; branchName: string }>;
+  liveTimer: ReturnType<typeof setTimeout> | null;
+  histTimer: ReturnType<typeof setTimeout> | null;
+}
+
+const trendsRealtimeChannels = new Map<string, TrendsSharedChannelEntry>();
+
+function subscribeSharedTrendsRealtime(branchName: string, queryClient: QueryClient): () => void {
+  const cleanBranch = normalizeString(branchName);
+  let entry = trendsRealtimeChannels.get(cleanBranch);
+
+  if (!entry) {
+    const channelName = `dashboard-trends-realtime-${cleanBranch}`;
+    const channel = supabase
+      .channel(channelName)
+      .on(
+        "postgres_changes",
+        {
+          event: "*",
+          schema: "public",
+          table: "inventories",
+          filter: `branch_name=eq.${cleanBranch}`,
+        },
+        () => {
+          const current = trendsRealtimeChannels.get(cleanBranch);
+          if (!current) return;
+          if (current.liveTimer) clearTimeout(current.liveTimer);
+          current.liveTimer = setTimeout(() => {
+            current.liveTimer = null;
+            const seen = new Set<string>();
+            current.subscribers.forEach(({ queryClient: qc, branchName: bn }) => {
+              const key = bn;
+              if (seen.has(key)) return;
+              seen.add(key);
+              void qc.invalidateQueries({
+                queryKey: ["live-current-month-metrics", bn],
+              });
+            });
+          }, TRENDS_REALTIME_DEBOUNCE_MS);
+        }
+      )
+      .on(
+        "postgres_changes",
+        {
+          event: "*",
+          schema: "public",
+          table: "inventory_adjustments",
+          filter: `branch_name=eq.${cleanBranch}`,
+        },
+        () => {
+          const current = trendsRealtimeChannels.get(cleanBranch);
+          if (!current) return;
+          if (current.histTimer) clearTimeout(current.histTimer);
+          current.histTimer = setTimeout(() => {
+            current.histTimer = null;
+            const seen = new Set<string>();
+            current.subscribers.forEach(({ queryClient: qc, branchName: bn }) => {
+              const key = bn;
+              if (seen.has(key)) return;
+              seen.add(key);
+              void qc.invalidateQueries({
+                queryKey: ["historical-adjustments", bn],
+              });
+            });
+          }, TRENDS_REALTIME_DEBOUNCE_MS);
+        }
+      );
+
+    try {
+      channel.subscribe();
+    } catch (err) {
+      console.warn("[TrendsChartWidget] Realtime subscription error:", err);
+    }
+
+    entry = {
+      channel,
+      subscribers: new Map(),
+      liveTimer: null,
+      histTimer: null,
+    };
+    trendsRealtimeChannels.set(cleanBranch, entry);
+  }
+
+  const token = Symbol("trends-widget");
+  entry.subscribers.set(token, { queryClient, branchName });
+
+  return () => {
+    const current = trendsRealtimeChannels.get(cleanBranch);
+    if (!current) return;
+    current.subscribers.delete(token);
+    if (current.subscribers.size === 0) {
+      if (current.liveTimer) clearTimeout(current.liveTimer);
+      if (current.histTimer) clearTimeout(current.histTimer);
+      trendsRealtimeChannels.delete(cleanBranch);
+      void supabase.removeChannel(current.channel);
+    }
+  };
+}
 
 interface TrendsChartWidgetProps {
   type?: "positive" | "negative";
@@ -60,16 +162,22 @@ export function TrendsChartWidget({ type = "positive" }: TrendsChartWidgetProps)
 
   const queryClient = useQueryClient();
 
-  // ── Fetch adjustments data from database ──
+  // ── Fetch adjustments data from database (últimos 12 meses) ──
   const { data: dbData, isLoading } = useQuery({
     queryKey: ["historical-adjustments", user?.branchName],
     queryFn: async () => {
       if (!user?.branchName) return [];
       const cleanBranch = normalizeString(user.branchName);
+      const twelveMonthsAgo = new Date();
+      twelveMonthsAgo.setMonth(twelveMonthsAgo.getMonth() - 12);
+      twelveMonthsAgo.setDate(1);
+      twelveMonthsAgo.setHours(0, 0, 0, 0);
+
       const { data, error } = await supabase
         .from("inventory_adjustments")
         .select("created_at, shortage_value, surplus_value, total_units_adjusted")
         .eq("branch_name", cleanBranch)
+        .gte("created_at", twelveMonthsAgo.toISOString())
         .order("created_at", { ascending: true });
       if (error) {
         console.error("Error loading historical adjustments:", error);
@@ -105,56 +213,11 @@ export function TrendsChartWidget({ type = "positive" }: TrendsChartWidgetProps)
     placeholderData: keepPreviousData,
   });
 
-  // ── Set up realtime subscription to adjustments and labs ──
+  // ── Suscripción Realtime compartida a nivel módulo (debounce 2s) ──
   React.useEffect(() => {
     if (!user?.branchName) return;
-    
-    const cleanBranch = normalizeString(user.branchName);
-    const channelName = `dashboard-realtime-${cleanBranch}-${type}-${Math.random().toString(36).slice(2, 9)}`;
-    
-    let channel: any = null;
-    try {
-      channel = supabase
-        .channel(channelName)
-        .on(
-          "postgres_changes",
-          {
-            event: "*",
-            schema: "public",
-            table: "inventories",
-            filter: `branch_name=eq.${cleanBranch}`
-          },
-          () => {
-            queryClient.invalidateQueries({
-              queryKey: ["live-current-month-metrics", user.branchName]
-            });
-          }
-        )
-        .on(
-          "postgres_changes",
-          {
-            event: "*",
-            schema: "public",
-            table: "inventory_adjustments",
-            filter: `branch_name=eq.${cleanBranch}`
-          },
-          () => {
-            queryClient.invalidateQueries({
-              queryKey: ["historical-adjustments", user.branchName]
-            });
-          }
-        );
-      channel.subscribe();
-    } catch (err) {
-      console.warn("[TrendsChartWidget] Realtime subscription error:", err);
-    }
-
-    return () => {
-      if (channel) {
-        supabase.removeChannel(channel);
-      }
-    };
-  }, [user?.branchName, type, queryClient]);
+    return subscribeSharedTrendsRealtime(user.branchName, queryClient);
+  }, [user?.branchName, queryClient]);
 
   // ── Process data month-by-month ──
   const chartData = React.useMemo(() => {

@@ -23,11 +23,16 @@ export const useOnlinePresence = create<OnlinePresenceState>(() => ({
   connected: false,
 }));
 
+const PRESENCE_SYNC_THROTTLE_MS = 1000;
+
 let activeChannel: RealtimeChannel | null = null;
 let activeKey: string | null = null;
 let currentPayload: OnlinePresenceUser | null = null;
 let isSubscribed = false;
 let listenersBound = false;
+let hasReceivedInitialSync = false;
+let lastSyncAppliedAt = 0;
+let syncThrottleTimer: ReturnType<typeof setTimeout> | null = null;
 
 function buildPayload(user: User): OnlinePresenceUser {
   const displayName =
@@ -98,6 +103,12 @@ export function disconnectOnlinePresence(): void {
   activeKey = null;
   currentPayload = null;
   isSubscribed = false;
+  hasReceivedInitialSync = false;
+  lastSyncAppliedAt = 0;
+  if (syncThrottleTimer) {
+    clearTimeout(syncThrottleTimer);
+    syncThrottleTimer = null;
+  }
 
   if (ch) {
     try {
@@ -147,11 +158,40 @@ export function syncOnlinePresence(user: User | null): void {
 
   activeChannel = channel;
 
+  const applyPresenceSync = () => {
+    if (activeChannel !== channel) return;
+    lastSyncAppliedAt = Date.now();
+    const users = readPresenceUsers(channel);
+    useOnlinePresence.setState({ users });
+  };
+
   channel
     .on("presence", { event: "sync" }, () => {
       if (activeChannel !== channel) return;
-      const users = readPresenceUsers(channel);
-      useOnlinePresence.setState({ users });
+
+      // Primer sync instantáneo; las actualizaciones posteriores se regulan a ~1s
+      if (!hasReceivedInitialSync) {
+        hasReceivedInitialSync = true;
+        applyPresenceSync();
+        return;
+      }
+
+      const elapsed = Date.now() - lastSyncAppliedAt;
+      if (elapsed >= PRESENCE_SYNC_THROTTLE_MS) {
+        if (syncThrottleTimer) {
+          clearTimeout(syncThrottleTimer);
+          syncThrottleTimer = null;
+        }
+        applyPresenceSync();
+        return;
+      }
+
+      if (!syncThrottleTimer) {
+        syncThrottleTimer = setTimeout(() => {
+          syncThrottleTimer = null;
+          applyPresenceSync();
+        }, PRESENCE_SYNC_THROTTLE_MS - elapsed);
+      }
     })
     .subscribe((status) => {
       if (activeChannel !== channel) return;

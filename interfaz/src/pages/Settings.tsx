@@ -506,10 +506,14 @@ export default function Settings() {
 
 
   const handlePublishVersion = async () => {
-    if (!newVersionObj.version.trim()) {
+    const trimmedVersion = newVersionObj.version.trim();
+    if (!trimmedVersion) {
       toast.error('Ingresa un número de versión válido');
       return;
     }
+
+    const releaseNotes =
+      newVersionObj.notes.trim() || 'Actualización menor de sistema y mejoras de estabilidad.';
 
     setIsPublishingVersion(true);
     try {
@@ -517,29 +521,40 @@ export default function Settings() {
 
       // First, try using an RPC if available (bypasses RLS)
       const { error: rpcError } = await (supabase as any).rpc('publish_app_version', {
-        p_version: newVersionObj.version.trim(),
-        p_release_notes: newVersionObj.notes.trim() || 'Actualización menor de sistema y mejoras de estabilidad.',
+        p_version: trimmedVersion,
+        p_release_notes: releaseNotes,
         p_published_by: authUser?.id
       });
 
       if (rpcError) {
-        // Fallback: Try direct insert (requires RLS policy)
+        // Fallback: desactivar versiones activas previas antes de insertar la nueva
+        const { error: deactivateError } = await (supabase as any)
+          .from('app_versions')
+          .update({ is_active: false })
+          .eq('is_active', true);
+
+        if (deactivateError) {
+          if (deactivateError.message?.includes('row-level security') || deactivateError.code === '42501') {
+            throw new Error(
+              'No tienes permisos para actualizar las versiones activas. Contacta al administrador del sistema.'
+            );
+          }
+          throw deactivateError;
+        }
+
         const { error: insertError } = await (supabase as any)
           .from('app_versions')
           .insert({
-            version: newVersionObj.version.trim(),
-            release_notes: newVersionObj.notes.trim() || 'Actualización menor de sistema y mejoras de estabilidad.',
+            version: trimmedVersion,
+            release_notes: releaseNotes,
             is_active: true,
             published_by: authUser?.id
           });
 
         if (insertError) {
-          // If it's an RLS error, provide a clear message
           if (insertError.message?.includes('row-level security') || insertError.code === '42501') {
             throw new Error(
-              'Política de seguridad (RLS) bloqueó la inserción. ' +
-              'Ejecutá en Supabase SQL Editor:\n\n' +
-              'CREATE POLICY "Allow authenticated insert" ON app_versions FOR INSERT TO authenticated WITH CHECK (true);'
+              'No tienes permisos para publicar una nueva versión. Contacta al administrador del sistema.'
             );
           }
           throw insertError;
@@ -554,10 +569,15 @@ export default function Settings() {
     } catch (error: any) {
       console.error('Error publishing version:', error);
       // Check if it's a unique constraint violation
-      if (error.code === '23505') {
+      if (error?.code === '23505') {
         toast.error('Esta versión ya fue publicada antes. Utiliza un nombre o build diferente.');
       } else {
-        toast.error('Error al publicar nueva versión', { description: error.message });
+        const safeMessage =
+          error instanceof Error &&
+          !/supabase|mysql|plex|tauri|rpc|indexeddb|postgres|sql|rls|row-level/i.test(error.message)
+            ? error.message
+            : 'No se pudo publicar la nueva versión. Intenta nuevamente más tarde.';
+        toast.error('Error al publicar nueva versión', { description: safeMessage });
       }
     } finally {
       setIsPublishingVersion(false);

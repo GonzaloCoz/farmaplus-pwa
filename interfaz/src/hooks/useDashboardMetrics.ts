@@ -78,7 +78,7 @@ export function useDashboardMetrics() {
         return false;
     }, [bajaMap]);
 
-    const { data: config = {}, isLoading: isLoadingConfig } = useQuery({
+    const { data: config = {}, isLoading: isLoadingConfig, isPlaceholderData: isConfigPlaceholder } = useQuery({
         queryKey: ['branch-config', branch],
         queryFn: async () => {
             if (!branch) return {};
@@ -93,6 +93,9 @@ export function useDashboardMetrics() {
         staleTime: 1000 * 60 * 30, // 30 minutes cache
         placeholderData: keepPreviousData,
     });
+
+    const configDays = (config as any)?.days || 0;
+    const configStartDate = (config as any)?.startDate || null;
 
     const { data: activeProductCount = 0 } = useQuery({
         queryKey: ['active-products-count'],
@@ -109,19 +112,17 @@ export function useDashboardMetrics() {
 
     // Fetch lock status
     const { data: lockStatus = { isLocked: false, reason: null }, isLoading: isLoadingLock } = useQuery({
-        queryKey: ['branch-lock-status', user?.branchName, config],
+        queryKey: ['branch-lock-status', user?.branchName, configDays, configStartDate],
         queryFn: async () => {
             if (!user?.branchName) return { isLocked: false, reason: null };
             try {
-                const days = (config as any)?.days || 0;
-                const startDate = (config as any)?.startDate || null;
-                return await cyclicInventoryService.isInventoryLocked(user.branchName, days, startDate);
+                return await cyclicInventoryService.isInventoryLocked(user.branchName, configDays, configStartDate);
             } catch (error) {
                 console.error('Error checking lock status:', error);
                 return { isLocked: false, reason: null };
             }
         },
-        enabled: !!user?.branchName && !!config,
+        enabled: !!user?.branchName && !isLoadingConfig && !isConfigPlaceholder,
         staleTime: 1000 * 60 * 5, // 5 minutes cache
         placeholderData: keepPreviousData,
     });
@@ -263,8 +264,8 @@ export function useDashboardMetrics() {
         config,
         metrics,
         globalProgress,
-        assignedDays: (config as any)?.days || 0,
-        cycleStartDate: (config as any)?.startDate || null,
+        assignedDays: configDays,
+        cycleStartDate: configStartDate,
         updateConfig,
         isLocked: lockStatus.isLocked,
         lockReason: lockStatus.reason,

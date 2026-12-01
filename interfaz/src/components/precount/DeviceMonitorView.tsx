@@ -895,12 +895,9 @@ export function DeviceMonitorView({ initialDevices, sessionId }: DeviceMonitorVi
                             syncDevicePositionsAndStats();
                         } else {
                             void fetchRemoteClosedLocations();
-            void fetchSessionLocationsAudit(activeSessionId).then((rows) => {
-                if (!disposed) setLocationAudit(rows);
-            });
-                    void fetchSessionLocationsAudit(activeSessionId).then((rows) => {
-                        if (!disposed) setLocationAudit(rows);
-                    });
+                            void fetchSessionLocationsAudit(activeSessionId).then((rows) => {
+                                if (!disposed) setLocationAudit(rows);
+                            });
                         }
                         return;
                     }
@@ -938,12 +935,9 @@ export function DeviceMonitorView({ initialDevices, sessionId }: DeviceMonitorVi
                             allPresences.forEach((p: any) => upsertDevice(p));
                         } catch {}
                         void fetchRemoteClosedLocations();
-            void fetchSessionLocationsAudit(activeSessionId).then((rows) => {
-                if (!disposed) setLocationAudit(rows);
-            });
-                    void fetchSessionLocationsAudit(activeSessionId).then((rows) => {
-                        if (!disposed) setLocationAudit(rows);
-                    });
+                        void fetchSessionLocationsAudit(activeSessionId).then((rows) => {
+                            if (!disposed) setLocationAudit(rows);
+                        });
                         void fetchRemoteDevices();
                         void fetchRemoteCounts();
                     } else if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT' || status === 'CLOSED') {

@@ -32,11 +32,31 @@ export function AppLayout() {
   const { windows, activeWindowId } = useWindowManager();
   const { isSidebarCollapsed } = useLayout();
   const isTauri = typeof window !== 'undefined' && ('__TAURI_INTERNALS__' in window || '__TAURI__' in window);
+  const [isDesktop, setIsDesktop] = useState<boolean>(() =>
+    typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+      ? window.matchMedia('(min-width: 1024px)').matches
+      : true
+  );
   const navigate = useNavigate();
   const { user, logout } = useUser();
   const [isSearchOpen, setIsSearchOpen] = useState(false);
   const [labs, setLabs] = useState<{ name: string, category: string, round: number }[]>([]);
   const [activeRounds, setActiveRounds] = useState<Record<string, number>>({});
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
+    const mediaQuery = window.matchMedia('(min-width: 1024px)');
+    const handleChange = (event: MediaQueryListEvent) => setIsDesktop(event.matches);
+    setIsDesktop(mediaQuery.matches);
+    if (typeof mediaQuery.addEventListener === 'function') {
+      mediaQuery.addEventListener('change', handleChange);
+      return () => mediaQuery.removeEventListener('change', handleChange);
+    }
+    mediaQuery.addListener(handleChange);
+    return () => mediaQuery.removeListener(handleChange);
+  }, []);
+
+  const showDesktopHeader = isTauri || isDesktop;
 
   useEffect(() => {
     const handleOpen = () => setIsSearchOpen(true);
@@ -151,10 +171,12 @@ export function AppLayout() {
           "flex-1 min-w-0 h-full w-full relative flex flex-col overflow-hidden bg-surface-1 shadow-2xl",
           isTauri ? "rounded-none border-0" : "rounded-none lg:rounded-[28px] border border-border/20"
         )}>
-          {/* Header inside outer container */}
-          <div className={cn(isTauri ? "block" : "hidden lg:block", "px-3.5 pt-2.5 pb-1")} data-tauri-drag-region>
-            <DesktopHeader />
-          </div>
+          {/* Header inside outer container (solo uno montado según viewport) */}
+          {showDesktopHeader && (
+            <div className="block px-3.5 pt-2.5 pb-1" data-tauri-drag-region>
+              <DesktopHeader />
+            </div>
+          )}
 
           {/* The Wrapper Box (Behind Sidebar and Content) */}
           <Elevated
@@ -200,7 +222,7 @@ export function AppLayout() {
             <div className="sticky bottom-0 z-10">
               <BottomNavBar />
             </div>
-            <TopAppBar />
+            {!showDesktopHeader && <TopAppBar />}
             <SyncStatus />
           </div>
           <AppUpdater />

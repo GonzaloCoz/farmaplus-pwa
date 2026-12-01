@@ -1,6 +1,6 @@
 import React, { createContext, useContext, useState, useEffect } from 'react';
 import { notify } from "@/lib/notifications";
-import { supabase } from "@/integrations/supabase/client";
+import { supabase, setSupabaseBranchHeader } from "@/integrations/supabase/client";
 import { permissionsService } from "@/services/permissionsService";
 
 export interface User {
@@ -65,6 +65,7 @@ export function UserProvider({ children }: { children: React.ReactNode }) {
             if (cancelled) return;
             const hadStored = Boolean(localStorage.getItem('farmaplus_user'));
             setUser(null);
+            setSupabaseBranchHeader(null);
             localStorage.removeItem('farmaplus_user');
             void supabase.auth.signOut({ scope: 'local' }).catch(() => {});
             if (showNotice && hadStored) {
@@ -77,9 +78,11 @@ export function UserProvider({ children }: { children: React.ReactNode }) {
         if (storedUser) {
             try {
                 parsedStored = JSON.parse(storedUser);
+                setSupabaseBranchHeader(parsedStored?.branchName || parsedStored?.branchSheet || null);
                 setUser(parsedStored);
             } catch {
                 localStorage.removeItem('farmaplus_user');
+                setSupabaseBranchHeader(null);
             }
         }
         setIsLoading(false);
@@ -178,6 +181,7 @@ export function UserProvider({ children }: { children: React.ReactNode }) {
                     };
 
                     if (cancelled) return;
+                    setSupabaseBranchHeader(verifiedUser.branchName || verifiedUser.branchSheet || null);
                     const serializedVerified = JSON.stringify(verifiedUser);
                     if (serializedVerified !== storedUser) {
                         setUser(verifiedUser);
@@ -309,7 +313,12 @@ export function UserProvider({ children }: { children: React.ReactNode }) {
         }
     };
 
+    useEffect(() => {
+        setSupabaseBranchHeader(user?.branchName || user?.branchSheet || null);
+    }, [user?.branchName, user?.branchSheet]);
+
     const persistUser = (user: User) => {
+        setSupabaseBranchHeader(user.branchName || user.branchSheet || null);
         setUser(user);
         localStorage.setItem('farmaplus_user', JSON.stringify(user));
         setIsLoading(false);
@@ -319,6 +328,7 @@ export function UserProvider({ children }: { children: React.ReactNode }) {
         setUser((prev) => {
             if (!prev) return prev;
             const next = { ...prev, ...partial };
+            setSupabaseBranchHeader(next.branchName || next.branchSheet || null);
             localStorage.setItem('farmaplus_user', JSON.stringify(next));
             return next;
         });
@@ -358,6 +368,7 @@ export function UserProvider({ children }: { children: React.ReactNode }) {
 
     const logout = async () => {
         setUser(null);
+        setSupabaseBranchHeader(null);
         localStorage.removeItem('farmaplus_user');
         await supabase.auth.signOut();
         notify.info("Sesión Cerrada", "Has cerrado sesión correctamente.");

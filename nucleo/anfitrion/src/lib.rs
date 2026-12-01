@@ -84,6 +84,8 @@ impl EstadoAnfitrion {
 
 /// Comandos Tauri expuestos hacia la interfaz WebView2.
 pub mod comandos {
+    use std::sync::Arc;
+
     use actualizador::{verificar_instalador_firmado, ManifiestoVersion};
     use almacen::{ArticuloPadron, AsientoMayor};
     use ciclicos::{BajaLaboratorioAprobada, RenglonCiclico, ResumenLaboratorio};
@@ -104,35 +106,43 @@ pub mod comandos {
     use crate::{ruta_extremo_operador_local, EstadoAnfitrion};
 
     #[tauri::command]
-    pub fn estado_salud(
+    pub async fn estado_salud(
         estado: State<'_, EstadoAnfitrion>,
         sujeto: SujetoOperador,
     ) -> Result<EstadoSaludSistema, String> {
-        let guard = estado
-            .despachador()
-            .lock()
-            .map_err(|_| ErrorNucleo::AlmacenLocal.to_string())?;
-        guard.estado_salud(&sujeto).map_err(|e| e.to_string())
+        let despachador = Arc::clone(estado.despachador());
+        tauri::async_runtime::spawn_blocking(move || {
+            let guard = despachador
+                .lock()
+                .map_err(|_| ErrorNucleo::AlmacenLocal.to_string())?;
+            guard.estado_salud(&sujeto).map_err(|e| e.to_string())
+        })
+        .await
+        .map_err(|e| e.to_string())?
     }
 
     #[tauri::command]
-    pub fn buscar_articulos_paginados(
+    pub async fn buscar_articulos_paginados(
         estado: State<'_, EstadoAnfitrion>,
         sujeto: SujetoOperador,
         filtro: String,
         limite: usize,
     ) -> Result<Vec<ArticuloPadron>, String> {
-        let guard = estado
-            .despachador()
-            .lock()
-            .map_err(|_| ErrorNucleo::AlmacenLocal.to_string())?;
-        guard
-            .buscar_articulos_paginados(&sujeto, &filtro, limite)
-            .map_err(|e| e.to_string())
+        let despachador = Arc::clone(estado.despachador());
+        tauri::async_runtime::spawn_blocking(move || {
+            let guard = despachador
+                .lock()
+                .map_err(|_| ErrorNucleo::AlmacenLocal.to_string())?;
+            guard
+                .buscar_articulos_paginados(&sujeto, &filtro, limite)
+                .map_err(|e| e.to_string())
+        })
+        .await
+        .map_err(|e| e.to_string())?
     }
 
     #[tauri::command]
-    pub fn procesar_entrada_escaner(
+    pub async fn procesar_entrada_escaner(
         estado: State<'_, EstadoAnfitrion>,
         sujeto: SujetoOperador,
         sesion_id: String,
@@ -141,58 +151,70 @@ pub mod comandos {
         terminal_id: String,
         creado_en: String,
     ) -> Result<ResultadoEscaneo, String> {
-        let mut guard = estado
-            .despachador()
-            .lock()
-            .map_err(|_| ErrorNucleo::AlmacenLocal.to_string())?;
-        guard
-            .procesar_entrada_escaner(
-                &sujeto,
-                &sesion_id,
-                &entrada_cruda,
-                &ubicacion,
-                &terminal_id,
-                &creado_en,
-            )
-            .map_err(|e| e.to_string())
+        let despachador = Arc::clone(estado.despachador());
+        tauri::async_runtime::spawn_blocking(move || {
+            let mut guard = despachador
+                .lock()
+                .map_err(|_| ErrorNucleo::AlmacenLocal.to_string())?;
+            guard
+                .procesar_entrada_escaner(
+                    &sujeto,
+                    &sesion_id,
+                    &entrada_cruda,
+                    &ubicacion,
+                    &terminal_id,
+                    &creado_en,
+                )
+                .map_err(|e| e.to_string())
+        })
+        .await
+        .map_err(|e| e.to_string())?
     }
 
     #[tauri::command]
-    pub fn evaluar_laboratorio_ciclico(
+    pub async fn evaluar_laboratorio_ciclico(
         estado: State<'_, EstadoAnfitrion>,
         sujeto: SujetoOperador,
         laboratorio: String,
         renglones: Vec<RenglonCiclico>,
         bajas_aprobadas: Vec<BajaLaboratorioAprobada>,
     ) -> Result<Option<ResumenLaboratorio>, String> {
-        let guard = estado
-            .despachador()
-            .lock()
-            .map_err(|_| ErrorNucleo::AlmacenLocal.to_string())?;
-        guard
-            .evaluar_laboratorio_ciclico(&sujeto, &laboratorio, &renglones, &bajas_aprobadas)
-            .map_err(|e| e.to_string())
+        let despachador = Arc::clone(estado.despachador());
+        tauri::async_runtime::spawn_blocking(move || {
+            let guard = despachador
+                .lock()
+                .map_err(|_| ErrorNucleo::AlmacenLocal.to_string())?;
+            guard
+                .evaluar_laboratorio_ciclico(&sujeto, &laboratorio, &renglones, &bajas_aprobadas)
+                .map_err(|e| e.to_string())
+        })
+        .await
+        .map_err(|e| e.to_string())?
     }
 
     #[tauri::command]
-    pub fn cerrar_ciclico_laboratorio(
+    pub async fn cerrar_ciclico_laboratorio(
         estado: State<'_, EstadoAnfitrion>,
         sujeto: SujetoOperador,
         entrada: EntradaCierreCiclico,
         carga_salida: String,
         creado_en: String,
     ) -> Result<AsientoMayor, String> {
-        let mut guard = estado
-            .despachador()
-            .lock()
-            .map_err(|_| ErrorNucleo::AlmacenLocal.to_string())?;
-        guard
-            .cerrar_ciclico_laboratorio(&sujeto, entrada, &carga_salida, &creado_en)
-            .map_err(|e| e.to_string())
+        let despachador = Arc::clone(estado.despachador());
+        tauri::async_runtime::spawn_blocking(move || {
+            let mut guard = despachador
+                .lock()
+                .map_err(|_| ErrorNucleo::AlmacenLocal.to_string())?;
+            guard
+                .cerrar_ciclico_laboratorio(&sujeto, entrada, &carga_salida, &creado_en)
+                .map_err(|e| e.to_string())
+        })
+        .await
+        .map_err(|e| e.to_string())?
     }
 
     #[tauri::command]
-    pub fn transferir_lote_vencimiento(
+    pub async fn transferir_lote_vencimiento(
         estado: State<'_, EstadoAnfitrion>,
         sujeto: SujetoOperador,
         lote_origen: LoteVencimiento,
@@ -201,51 +223,63 @@ pub mod comandos {
         numero_envio_local: String,
         lotes_destino: Vec<LoteVencimiento>,
     ) -> Result<ResultadoPase, String> {
-        let mut guard = estado
-            .despachador()
-            .lock()
-            .map_err(|_| ErrorNucleo::AlmacenLocal.to_string())?;
-        guard
-            .transferir_lote_vencimiento(
-                &sujeto,
-                &lote_origen,
-                sucursal_destino,
-                &sesion_destino_id,
-                &numero_envio_local,
-                &lotes_destino,
-            )
-            .map_err(|e| e.to_string())
+        let despachador = Arc::clone(estado.despachador());
+        tauri::async_runtime::spawn_blocking(move || {
+            let mut guard = despachador
+                .lock()
+                .map_err(|_| ErrorNucleo::AlmacenLocal.to_string())?;
+            guard
+                .transferir_lote_vencimiento(
+                    &sujeto,
+                    &lote_origen,
+                    sucursal_destino,
+                    &sesion_destino_id,
+                    &numero_envio_local,
+                    &lotes_destino,
+                )
+                .map_err(|e| e.to_string())
+        })
+        .await
+        .map_err(|e| e.to_string())?
     }
 
     #[tauri::command]
-    pub fn generar_salidas_colector(
+    pub async fn generar_salidas_colector(
         estado: State<'_, EstadoAnfitrion>,
         sujeto: SujetoOperador,
         sesion_id: String,
         articulos_sucursal: Vec<ArticuloPadron>,
     ) -> Result<PaqueteSalidasColector, String> {
-        let guard = estado
-            .despachador()
-            .lock()
-            .map_err(|_| ErrorNucleo::AlmacenLocal.to_string())?;
-        guard
-            .generar_salidas_colector(&sujeto, &sesion_id, &articulos_sucursal)
-            .map_err(|e| e.to_string())
+        let despachador = Arc::clone(estado.despachador());
+        tauri::async_runtime::spawn_blocking(move || {
+            let guard = despachador
+                .lock()
+                .map_err(|_| ErrorNucleo::AlmacenLocal.to_string())?;
+            guard
+                .generar_salidas_colector(&sujeto, &sesion_id, &articulos_sucursal)
+                .map_err(|e| e.to_string())
+        })
+        .await
+        .map_err(|e| e.to_string())?
     }
 
     #[tauri::command]
-    pub fn listar_libro_mayor(
+    pub async fn listar_libro_mayor(
         estado: State<'_, EstadoAnfitrion>,
         sujeto: SujetoOperador,
         limite: usize,
     ) -> Result<Vec<AsientoMayor>, String> {
-        let guard = estado
-            .despachador()
-            .lock()
-            .map_err(|_| ErrorNucleo::AlmacenLocal.to_string())?;
-        guard
-            .listar_libro_mayor(&sujeto, limite)
-            .map_err(|e| e.to_string())
+        let despachador = Arc::clone(estado.despachador());
+        tauri::async_runtime::spawn_blocking(move || {
+            let guard = despachador
+                .lock()
+                .map_err(|_| ErrorNucleo::AlmacenLocal.to_string())?;
+            guard
+                .listar_libro_mayor(&sujeto, limite)
+                .map_err(|e| e.to_string())
+        })
+        .await
+        .map_err(|e| e.to_string())?
     }
 
     #[tauri::command]
@@ -254,15 +288,27 @@ pub mod comandos {
     }
 
     #[tauri::command]
-    pub fn verificar_instalador_actualizacion(
+    pub async fn verificar_instalador_actualizacion(
         bytes_instalador: Vec<u8>,
         manifiesto: ManifiestoVersion,
         credencial_publica_bytes: Vec<u8>,
     ) -> Result<(), String> {
-        let credencial = CredencialVerificacion::desde_bytes(&credencial_publica_bytes)
-            .map_err(|e| e.to_string())?;
-        verificar_instalador_firmado(&bytes_instalador, &manifiesto, &credencial)
-            .map_err(|e| e.to_string())
+        tauri::async_runtime::spawn_blocking(move || {
+            let credencial = CredencialVerificacion::desde_bytes(&credencial_publica_bytes)
+                .map_err(|e| e.to_string())?;
+            verificar_instalador_firmado(&bytes_instalador, &manifiesto, &credencial)
+                .map_err(|e| e.to_string())
+        })
+        .await
+        .map_err(|e| e.to_string())?
+    }
+
+    #[tauri::command]
+    pub fn preparar_cierre_actualizacion(
+        estado: State<'_, EstadoAnfitrion>,
+    ) -> Result<(), String> {
+        estado.marcar_salida();
+        Ok(())
     }
 
     #[tauri::command]
@@ -434,8 +480,14 @@ pub fn manejar_cierre_ventana<R: Runtime>(ventana: &Window<R>, evento: &WindowEv
 
     match evento {
         WindowEvent::CloseRequested { api, .. } => {
-            api.prevent_close();
-            let _ = ventana.hide();
+            let permitir_cierre = ventana
+                .try_state::<EstadoAnfitrion>()
+                .map(|estado| estado.salida_solicitada())
+                .unwrap_or(false);
+            if !permitir_cierre {
+                api.prevent_close();
+                let _ = ventana.hide();
+            }
         }
         WindowEvent::Resized(_) if ventana.is_minimized().unwrap_or(false) => {
             let _ = ventana.hide();
@@ -517,6 +569,7 @@ pub fn ejecutar_con_estado(estado: EstadoAnfitrion) {
             comandos::listar_libro_mayor,
             comandos::distribuir_laminas_qr_a4,
             comandos::verificar_instalador_actualizacion,
+            comandos::preparar_cierre_actualizacion,
             comandos::asegurar_extremo_mensajeria,
             comandos::sellar_mensaje_directo,
             comandos::abrir_mensaje_directo,

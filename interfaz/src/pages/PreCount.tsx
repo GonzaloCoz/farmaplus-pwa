@@ -693,41 +693,46 @@ export default function PreCount() {
         }
     }, [step, sessionLocations, activeLocation]);
 
+    const itemsRef = useRef(items);
+    itemsRef.current = items;
+    const telemetryTotalsRef = useRef({ totalUnits, totalProducts });
+    telemetryTotalsRef.current = { totalUnits, totalProducts };
+
     // Emitir telemetría liviana y periódica a la PC Admin (sólo en modo carga legacy; en salón lo gestiona PreCountBranchCyclicView)
     useEffect(() => {
         if (!session?.id) return;
         if (accessMode === 'admin' || accessMode === 'salon') return;
 
-        const locMap: Record<string, number> = {};
-        items.forEach(i => {
-            if (i.location_tag) {
-                locMap[i.location_tag] = (locMap[i.location_tag] || 0) + (i.quantity || 1);
-            }
-        });
-        const activeZoneUnits = activeLocation ? (locMap[activeLocation] || 0) : 0;
+        const sendTelemetry = () => {
+            if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+            const currentItems = itemsRef.current;
+            const { totalUnits: currentUnits, totalProducts: currentSkus } = telemetryTotalsRef.current;
+            const locMap: Record<string, number> = {};
+            currentItems.forEach(i => {
+                if (i.location_tag) {
+                    locMap[i.location_tag] = (locMap[i.location_tag] || 0) + (i.quantity || 1);
+                }
+            });
+            const activeZoneUnits = activeLocation ? (locMap[activeLocation] || 0) : 0;
 
-        emitDeviceTelemetry({
-            sessionId: session.id,
-            currentLocation: activeLocation || null,
-            totalScanned: totalUnits,
-            totalSkus: totalProducts,
-            locationUnits: activeZoneUnits,
-            locationsMap: locMap,
-        }).catch(err => console.debug('[Telemetry] emit error:', err));
-
-        const interval = setInterval(() => {
-            emitDeviceTelemetry({
+            return emitDeviceTelemetry({
                 sessionId: session.id,
                 currentLocation: activeLocation || null,
-                totalScanned: totalUnits,
-                totalSkus: totalProducts,
+                totalScanned: currentUnits,
+                totalSkus: currentSkus,
                 locationUnits: activeZoneUnits,
                 locationsMap: locMap,
-            }).catch(() => {});
+            });
+        };
+
+        sendTelemetry()?.catch(err => console.debug('[Telemetry] emit error:', err));
+
+        const interval = setInterval(() => {
+            sendTelemetry()?.catch(() => {});
         }, 6000);
 
         return () => clearInterval(interval);
-    }, [activeLocation, session?.id, totalUnits, totalProducts, items, accessMode]);
+    }, [activeLocation, session?.id, accessMode]);
 
     // Build complete sector list from locations table + unique location_tags from items
     const allSectors = useMemo(() => {

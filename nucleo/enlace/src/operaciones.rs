@@ -1,13 +1,15 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
 use almacen::{ArticuloPadron, CodigoBarra};
 use comun::{ErrorNucleo, SucursalId};
 use mysql::prelude::Queryable;
-use mysql::{OptsBuilder, Pool, PooledConn, Row, TxOpts, Value};
+use mysql::{OptsBuilder, Pool, PoolConstraints, PoolOpts, PooledConn, Row, TxOpts, Value};
 use serde::{Deserialize, Serialize};
 
-use crate::red::candidatos_anfitrion;
+use crate::red::{candidatos_anfitrion, InfoSucursal};
 use crate::sesion::EstadoTerminalLocal;
 
 /// Factor multiplicador canonico por sucursal para componer `IDGlobal` en Plex.
@@ -316,8 +318,65 @@ pub fn construir_lote_ajuste(
     })
 }
 
+const MAX_POOLS_MYSQL_CACHE: usize = 64;
+const MAX_CONEXIONES_POOL_POR_HOST: usize = 2;
+const MAX_HILOS_SUCURSALES_INTERFARMACIAS: usize = 10;
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct ClavePoolMysql {
+    anfitrion: String,
+    puerto: u16,
+    usuario: String,
+    credencial: Option<String>,
+    base_datos: String,
+    espera_ms: u64,
+}
+
+fn cache_pools_mysql() -> &'static Mutex<HashMap<ClavePoolMysql, Pool>> {
+    static CACHE: OnceLock<Mutex<HashMap<ClavePoolMysql, Pool>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn espera_mysql_acotada_ms(tiempo_espera_ms: u64) -> u64 {
+    if tiempo_espera_ms == 0 {
+        5_000
+    } else {
+        tiempo_espera_ms.clamp(3_000, 15_000)
+    }
+}
+
+fn construir_pool_opts_mysql() -> PoolOpts {
+    let restricciones = PoolConstraints::new(0, MAX_CONEXIONES_POOL_POR_HOST)
+        .expect("restricciones de pool MySQL validas");
+    PoolOpts::new()
+        .with_constraints(restricciones)
+        .with_reset_connection(true)
+}
+
+fn obtener_pool_cacheado(clave: &ClavePoolMysql) -> Option<Pool> {
+    cache_pools_mysql()
+        .lock()
+        .ok()
+        .and_then(|mapa| mapa.get(clave).cloned())
+}
+
+fn guardar_pool_cacheado(clave: ClavePoolMysql, pool: Pool) {
+    if let Ok(mut mapa) = cache_pools_mysql().lock() {
+        if !mapa.contains_key(&clave) && mapa.len() >= MAX_POOLS_MYSQL_CACHE {
+            mapa.clear();
+        }
+        mapa.insert(clave, pool);
+    }
+}
+
+fn invalidar_pool_cacheado(clave: &ClavePoolMysql) {
+    if let Ok(mut mapa) = cache_pools_mysql().lock() {
+        mapa.remove(clave);
+    }
+}
+
 fn construir_opciones_mysql(config: &ConfiguracionMysql, anfitrion: &str) -> OptsBuilder {
-    let espera_ms = config.tiempo_espera_ms.max(5_000);
+    let espera_ms = espera_mysql_acotada_ms(config.tiempo_espera_ms);
     let mut builder = OptsBuilder::new()
         .ip_or_hostname(Some(anfitrion))
         .tcp_port(config.puerto)
@@ -329,7 +388,8 @@ fn construir_opciones_mysql(config: &ConfiguracionMysql, anfitrion: &str) -> Opt
         })
         .tcp_connect_timeout(Some(Duration::from_millis(espera_ms)))
         .read_timeout(Some(Duration::from_secs(45)))
-        .write_timeout(Some(Duration::from_secs(15)));
+        .write_timeout(Some(Duration::from_secs(15)))
+        .pool_opts(construir_pool_opts_mysql());
 
     if let Some(cred) = config.credencial.as_deref() {
         if !cred.trim().is_empty() {
@@ -351,7 +411,8 @@ fn clasificar_error_mysql(err: &mysql::Error) -> (ErrorNucleo, bool) {
     }
 }
 
-/// Abre una conexion MySQL hacia la sucursal usando unicamente el fallback local `localhost <-> 127.0.0.1`.
+/// Abre una conexion MySQL hacia la sucursal reutilizando un pool global acotado por host (`0..=2` conexiones)
+/// y usando unicamente el fallback local `localhost <-> 127.0.0.1`.
 pub fn conectar_mysql_sucursal(
     config: &ConfiguracionMysql,
 ) -> Result<(PooledConn, String), ErrorNucleo> {
@@ -362,15 +423,33 @@ pub fn conectar_mysql_sucursal(
 
     let mut ultimo_error = ErrorNucleo::SinConexion;
     const MAX_REINTENTOS: usize = 2;
+    let espera_ms = espera_mysql_acotada_ms(config.tiempo_espera_ms);
 
     for anfitrion in candidatos {
-        let opciones = construir_opciones_mysql(config, &anfitrion);
-        let pool = match Pool::new(opciones) {
-            Ok(p) => p,
-            Err(err) => {
-                let (mapeado, _) = clasificar_error_mysql(&err);
-                ultimo_error = mapeado;
-                continue;
+        let clave = ClavePoolMysql {
+            anfitrion: anfitrion.clone(),
+            puerto: config.puerto,
+            usuario: config.usuario.clone(),
+            credencial: config
+                .credencial
+                .as_deref()
+                .filter(|c| !c.trim().is_empty())
+                .map(str::to_owned),
+            base_datos: config.base_datos.trim().to_owned(),
+            espera_ms,
+        };
+
+        let (pool, desde_cache) = if let Some(existente) = obtener_pool_cacheado(&clave) {
+            (existente, true)
+        } else {
+            let opciones = construir_opciones_mysql(config, &anfitrion);
+            match Pool::new(opciones) {
+                Ok(p) => (p, false),
+                Err(err) => {
+                    let (mapeado, _) = clasificar_error_mysql(&err);
+                    ultimo_error = mapeado;
+                    continue;
+                }
             }
         };
 
@@ -379,7 +458,12 @@ pub fn conectar_mysql_sucursal(
                 std::thread::sleep(Duration::from_millis(250 * intento as u64));
             }
             match pool.get_conn() {
-                Ok(conn) => return Ok((conn, anfitrion)),
+                Ok(conn) => {
+                    if !desde_cache {
+                        guardar_pool_cacheado(clave, pool.clone());
+                    }
+                    return Ok((conn, anfitrion));
+                }
                 Err(err) => {
                     let (mapeado, fatal) = clasificar_error_mysql(&err);
                     ultimo_error = mapeado;
@@ -388,6 +472,10 @@ pub fn conectar_mysql_sucursal(
                     }
                 }
             }
+        }
+
+        if desde_cache {
+            invalidar_pool_cacheado(&clave);
         }
     }
 
@@ -421,8 +509,180 @@ pub fn cargar_padron_desde_mysql(
     Ok(articulos)
 }
 
+fn deduplicar_sucursales_por_ip(sucursales: &[InfoSucursal]) -> Vec<&InfoSucursal> {
+    let mut vistas: HashSet<(&str, u16)> = HashSet::with_capacity(sucursales.len());
+    let mut resultado = Vec::with_capacity(sucursales.len());
+    for suc in sucursales {
+        if suc.id.0 == 1 {
+            continue;
+        }
+        let host = suc.anfitrion_primario.trim();
+        if host.is_empty() {
+            continue;
+        }
+        if vistas.insert((host, suc.puerto)) {
+            resultado.push(suc);
+        }
+    }
+    resultado
+}
+
+fn consultar_pedidos_abiertos_sucursal(
+    suc: &InfoSucursal,
+    config: &ConfiguracionMysql,
+    desde_fecha: &str,
+) -> (Vec<EnvioInterfarmaciaCrudo>, Vec<LineaInterfarmaciaCruda>) {
+    let mut out_e = Vec::new();
+    let mut out_l = Vec::new();
+
+    // Validar IP:puerto literal para evitar resoluciones DNS/NetBIOS lentas
+    let addr_str = format!("{}:{}", suc.anfitrion_primario, suc.puerto);
+    if addr_str.parse::<std::net::SocketAddr>().is_err() {
+        return (out_e, out_l);
+    }
+
+    let mut builder = OptsBuilder::new()
+        .ip_or_hostname(Some(suc.anfitrion_primario))
+        .tcp_port(suc.puerto)
+        .user(Some(config.usuario.as_str()))
+        .db_name(Some(suc.base_datos))
+        .tcp_connect_timeout(Some(Duration::from_secs(3)))
+        .read_timeout(Some(Duration::from_secs(10)))
+        .write_timeout(Some(Duration::from_secs(5)));
+    if let Some(cred) = config.credencial.as_deref() {
+        if !cred.trim().is_empty() {
+            builder = builder.pass(Some(cred));
+        }
+    }
+    let Ok(mut conn) = mysql::Conn::new(builder) else {
+        return (out_e, out_l);
+    };
+
+    let sql_open = "\
+        SELECT \
+            p.IDPedido AS id_envio, \
+            IFNULL(NULLIF(p.IDEnvioGlobal, 0), IFNULL(NULLIF(p.NumeroInterno, 0), 0)) AS id_envio_global, \
+            TRIM(CONCAT(IFNULL(DATE_FORMAT(p.FechaDesde, '%Y-%m-%d'), ''), ' ', IFNULL(TIME_FORMAT(p.HoraDesde, '%H:%i'), '00:00'))) AS fecha_envio, \
+            IFNULL(p.Descripcion, '') AS descripcion, \
+            IFNULL(p.SucOrigen, 0) AS suc_origen, \
+            IFNULL(so.NombreFantasia, '') AS origen_nombre, \
+            IFNULL(p.SucDestino, 0) AS suc_destino, \
+            IFNULL(sd.NombreFantasia, '') AS destino_nombre \
+        FROM pedidos p \
+        LEFT JOIN sucursales so ON so.IDSucursal = p.SucOrigen \
+        LEFT JOIN sucursales sd ON sd.IDSucursal = p.SucDestino \
+        WHERE p.TipoPedido = 'E' \
+          AND p.IdEstado = 1 \
+          AND IFNULL(p.StockRef, 'N') = 'N' \
+          AND p.FechaDesde >= ? \
+          AND EXISTS (SELECT 1 FROM pedidoslineas pl WHERE pl.IDPedido = p.IDPedido) \
+        ORDER BY p.FechaDesde DESC, p.IDPedido DESC";
+
+    let Ok(open_rows) = conn.exec::<Row, _, _>(sql_open, (desde_fecha,)) else {
+        return (out_e, out_l);
+    };
+    if open_rows.is_empty() {
+        return (out_e, out_l);
+    }
+
+    let mut ped_to_global: HashMap<u64, u64> = HashMap::new();
+    let mut ped_ids: Vec<u64> = Vec::with_capacity(open_rows.len());
+
+    for fila in &open_rows {
+        let id_ped = leer_texto(fila, "id_envio").parse::<u64>().unwrap_or(0);
+        if id_ped == 0 {
+            continue;
+        }
+        let raw_glob = leer_texto(fila, "id_envio_global").parse::<u64>().unwrap_or(0);
+        let id_glob = if raw_glob > 0 {
+            raw_glob
+        } else {
+            u64::from(suc.id.0) * 10_000_000 + id_ped
+        };
+        let suc_ori = leer_texto(fila, "suc_origen")
+            .parse::<i32>()
+            .unwrap_or(suc.id.0 as i32);
+        let ori_nom = leer_texto_opcional(fila, "origen_nombre")
+            .unwrap_or_else(|| suc.nombre.to_owned());
+        let suc_dest = leer_texto(fila, "suc_destino").parse::<i32>().unwrap_or(0);
+        let dest_nom = leer_texto(fila, "destino_nombre");
+
+        ped_ids.push(id_ped);
+        ped_to_global.insert(id_ped, id_glob);
+
+        out_e.push(EnvioInterfarmaciaCrudo {
+            id_envio: id_ped,
+            id_envio_global: id_glob,
+            fecha_envio: leer_texto(fila, "fecha_envio"),
+            fecha_recepcion: None,
+            descripcion: leer_texto(fila, "descripcion"),
+            suc_origen: suc_ori,
+            origen_nombre: ori_nom,
+            suc_destino: suc_dest,
+            destino_nombre: dest_nom,
+            id_estado: 1,
+            operador_envio: String::from("Pendiente (F10 sin F12)"),
+            operador_recepcion: None,
+        });
+    }
+
+    if !ped_ids.is_empty() {
+        let in_list = ped_ids
+            .iter()
+            .map(|id| id.to_string())
+            .collect::<Vec<_>>()
+            .join(",");
+        let sql_pl = format!(
+            "SELECT \
+                pl.IDPedido AS id_ped, \
+                IFNULL(pl.Orden, 0) AS orden, \
+                IFNULL(pl.IDProducto, 0) AS id_producto, \
+                IFNULL(pr.Codebar, '') AS ean, \
+                TRIM(CONCAT(IFNULL(pr.Producto, ''), ' ', IFNULL(pr.Presentacion, ''))) AS producto, \
+                IFNULL(l.Nombre, '') AS laboratorio, \
+                IFNULL(r.Nombre, '') AS rubro, \
+                IFNULL(pl.Cantidad, 0) AS cant_env, \
+                IFNULL(NULLIF(pr.costoPPP, 0), IFNULL(pl.UltimoCosto, IFNULL(pr.Costo, 0))) AS costo_ppp, \
+                IFNULL(pl.LoteVto, '') AS lote_vto, \
+                IFNULL(DATE_FORMAT(pl.LoteFechaVto, '%Y-%m-%d'), '') AS lote_fecha_vto \
+             FROM pedidoslineas pl \
+             LEFT JOIN productos pr ON pr.IDProducto = pl.IDProducto \
+             LEFT JOIN laboratorios l ON l.IDLaboratorio = pr.IDLaboratorio \
+             LEFT JOIN rubros r ON r.IDRubro = pr.IDRubro \
+             WHERE pl.IDPedido IN ({}) \
+             ORDER BY pl.IDPedido, pl.Orden",
+            in_list
+        );
+        if let Ok(pl_rows) = conn.query::<Row, _>(sql_pl) {
+            for fila in &pl_rows {
+                let id_ped = leer_texto(fila, "id_ped").parse::<u64>().unwrap_or(0);
+                let Some(&id_glob) = ped_to_global.get(&id_ped) else {
+                    continue;
+                };
+                out_l.push(LineaInterfarmaciaCruda {
+                    id_envio_global: id_glob,
+                    orden: leer_texto(fila, "orden").parse::<i32>().unwrap_or(0),
+                    id_producto: leer_texto(fila, "id_producto").parse::<u64>().unwrap_or(0),
+                    ean: leer_texto(fila, "ean"),
+                    producto: leer_texto(fila, "producto"),
+                    laboratorio: leer_texto(fila, "laboratorio"),
+                    rubro: leer_texto(fila, "rubro"),
+                    cantidad_enviada: leer_decimal(fila, "cant_env"),
+                    cantidad_recibida: None,
+                    costo_ppp: leer_decimal(fila, "costo_ppp"),
+                    lote_vto: leer_texto_opcional(fila, "lote_vto"),
+                    lote_fecha_vto: leer_texto_opcional(fila, "lote_fecha_vto"),
+                });
+            }
+        }
+    }
+
+    (out_e, out_l)
+}
+
 /// Descarga en solo lectura los envios interfarmacias y sus lineas desde `onze_center` a partir de `desde_fecha` (`YYYY-MM-DD`),
-/// combinando en paralelo los pedidos "Abiertos" (F10 sin F12, `IdEstado = 1`, con >= 1 SKU) desde las sucursales AMBA.
+/// combinando con concurrencia acotada (pool de hasta 10 hilos sobre IPs deduplicadas) los pedidos "Abiertos"
+/// (F10 sin F12, `IdEstado = 1`, con >= 1 SKU) desde las sucursales AMBA.
 pub fn cargar_interfarmacias_desde_mysql(
     config: &ConfiguracionMysql,
     desde_fecha: &str,
@@ -431,6 +691,9 @@ pub fn cargar_interfarmacias_desde_mysql(
     let mut lineas_ace = Vec::new();
     let mut envios_abiertos = Vec::new();
     let mut lineas_abiertas = Vec::new();
+
+    let sucursales_unicas = deduplicar_sucursales_por_ip(crate::red::SUCURSALES_OFICIALES);
+    let siguiente_sucursal = AtomicUsize::new(0);
 
     let res_ace: Result<(), ErrorNucleo> = std::thread::scope(|s| {
         // Hilo 1: Consulta principal a ACE (onze_center) para estados 9, 10, 11 (AMBA + AMBA<->CBA)
@@ -545,153 +808,24 @@ pub fn cargar_interfarmacias_desde_mysql(
             Ok((envios, lineas))
         });
 
-        // Hilos paralelos por sucursal AMBA: traer solo pedidos Abiertos (F10 sin F12, IdEstado = 1) con >= 1 SKU
-        let branch_handles: Vec<_> = crate::red::SUCURSALES_OFICIALES
-            .iter()
-            .filter(|suc| suc.id.0 != 1)
-            .map(|suc| {
+        // Pool acotado de hasta 10 hilos sobre IPs deduplicadas para consultar pedidos Abiertos (F10 sin F12)
+        let num_trabajadores = MAX_HILOS_SUCURSALES_INTERFARMACIAS.min(sucursales_unicas.len());
+        let sucursales_ref = sucursales_unicas.as_slice();
+        let indice_ref = &siguiente_sucursal;
+        let worker_handles: Vec<_> = (0..num_trabajadores)
+            .map(|_| {
                 s.spawn(move || -> (Vec<EnvioInterfarmaciaCrudo>, Vec<LineaInterfarmaciaCruda>) {
                     let mut out_e = Vec::new();
                     let mut out_l = Vec::new();
-
-                    // Pre-check TCP estricto de 3s para no trabar en sucursales offline
-                    let addr_str = format!("{}:{}", suc.anfitrion_primario, suc.puerto);
-                    let Ok(addr) = addr_str.parse::<std::net::SocketAddr>() else {
-                        return (out_e, out_l);
-                    };
-                    if std::net::TcpStream::connect_timeout(&addr, Duration::from_secs(3)).is_err() {
-                        return (out_e, out_l);
-                    }
-
-                    let mut builder = OptsBuilder::new()
-                        .ip_or_hostname(Some(suc.anfitrion_primario))
-                        .tcp_port(suc.puerto)
-                        .user(Some(config.usuario.as_str()))
-                        .db_name(Some(suc.base_datos))
-                        .tcp_connect_timeout(Some(Duration::from_secs(3)))
-                        .read_timeout(Some(Duration::from_secs(10)));
-                    if let Some(cred) = config.credencial.as_deref() {
-                        if !cred.trim().is_empty() {
-                            builder = builder.pass(Some(cred));
-                        }
-                    }
-                    let Ok(mut conn) = mysql::Conn::new(builder) else {
-                        return (out_e, out_l);
-                    };
-
-                    let sql_open = "\
-                        SELECT \
-                            p.IDPedido AS id_envio, \
-                            IFNULL(NULLIF(p.IDEnvioGlobal, 0), IFNULL(NULLIF(p.NumeroInterno, 0), 0)) AS id_envio_global, \
-                            TRIM(CONCAT(IFNULL(DATE_FORMAT(p.FechaDesde, '%Y-%m-%d'), ''), ' ', IFNULL(TIME_FORMAT(p.HoraDesde, '%H:%i'), '00:00'))) AS fecha_envio, \
-                            IFNULL(p.Descripcion, '') AS descripcion, \
-                            IFNULL(p.SucOrigen, 0) AS suc_origen, \
-                            IFNULL(so.NombreFantasia, '') AS origen_nombre, \
-                            IFNULL(p.SucDestino, 0) AS suc_destino, \
-                            IFNULL(sd.NombreFantasia, '') AS destino_nombre \
-                        FROM pedidos p \
-                        LEFT JOIN sucursales so ON so.IDSucursal = p.SucOrigen \
-                        LEFT JOIN sucursales sd ON sd.IDSucursal = p.SucDestino \
-                        WHERE p.TipoPedido = 'E' \
-                          AND p.IdEstado = 1 \
-                          AND IFNULL(p.StockRef, 'N') = 'N' \
-                          AND p.FechaDesde >= ? \
-                          AND EXISTS (SELECT 1 FROM pedidoslineas pl WHERE pl.IDPedido = p.IDPedido) \
-                        ORDER BY p.FechaDesde DESC, p.IDPedido DESC";
-
-                    let Ok(open_rows) = conn.exec::<Row, _, _>(sql_open, (desde_fecha,)) else {
-                        return (out_e, out_l);
-                    };
-                    if open_rows.is_empty() {
-                        return (out_e, out_l);
-                    }
-
-                    let mut ped_to_global: std::collections::HashMap<u64, u64> = std::collections::HashMap::new();
-                    let mut ped_ids: Vec<u64> = Vec::with_capacity(open_rows.len());
-
-                    for fila in &open_rows {
-                        let id_ped = leer_texto(fila, "id_envio").parse::<u64>().unwrap_or(0);
-                        if id_ped == 0 {
-                            continue;
-                        }
-                        let raw_glob = leer_texto(fila, "id_envio_global").parse::<u64>().unwrap_or(0);
-                        let id_glob = if raw_glob > 0 {
-                            raw_glob
-                        } else {
-                            u64::from(suc.id.0) * 10_000_000 + id_ped
+                    loop {
+                        let idx = indice_ref.fetch_add(1, Ordering::Relaxed);
+                        let Some(&suc) = sucursales_ref.get(idx) else {
+                            break;
                         };
-                        let suc_ori = leer_texto(fila, "suc_origen").parse::<i32>().unwrap_or(suc.id.0 as i32);
-                        let ori_nom = leer_texto_opcional(fila, "origen_nombre")
-                            .unwrap_or_else(|| suc.nombre.to_owned());
-                        let suc_dest = leer_texto(fila, "suc_destino").parse::<i32>().unwrap_or(0);
-                        let dest_nom = leer_texto(fila, "destino_nombre");
-
-                        ped_ids.push(id_ped);
-                        ped_to_global.insert(id_ped, id_glob);
-
-                        out_e.push(EnvioInterfarmaciaCrudo {
-                            id_envio: id_ped,
-                            id_envio_global: id_glob,
-                            fecha_envio: leer_texto(fila, "fecha_envio"),
-                            fecha_recepcion: None,
-                            descripcion: leer_texto(fila, "descripcion"),
-                            suc_origen: suc_ori,
-                            origen_nombre: ori_nom,
-                            suc_destino: suc_dest,
-                            destino_nombre: dest_nom,
-                            id_estado: 1,
-                            operador_envio: String::from("Pendiente (F10 sin F12)"),
-                            operador_recepcion: None,
-                        });
+                        let (eo, lo) = consultar_pedidos_abiertos_sucursal(suc, config, desde_fecha);
+                        out_e.extend(eo);
+                        out_l.extend(lo);
                     }
-
-                    if !ped_ids.is_empty() {
-                        let in_list = ped_ids.iter().map(|id| id.to_string()).collect::<Vec<_>>().join(",");
-                        let sql_pl = format!(
-                            "SELECT \
-                                pl.IDPedido AS id_ped, \
-                                IFNULL(pl.Orden, 0) AS orden, \
-                                IFNULL(pl.IDProducto, 0) AS id_producto, \
-                                IFNULL(pr.Codebar, '') AS ean, \
-                                TRIM(CONCAT(IFNULL(pr.Producto, ''), ' ', IFNULL(pr.Presentacion, ''))) AS producto, \
-                                IFNULL(l.Nombre, '') AS laboratorio, \
-                                IFNULL(r.Nombre, '') AS rubro, \
-                                IFNULL(pl.Cantidad, 0) AS cant_env, \
-                                IFNULL(NULLIF(pr.costoPPP, 0), IFNULL(pl.UltimoCosto, IFNULL(pr.Costo, 0))) AS costo_ppp, \
-                                IFNULL(pl.LoteVto, '') AS lote_vto, \
-                                IFNULL(DATE_FORMAT(pl.LoteFechaVto, '%Y-%m-%d'), '') AS lote_fecha_vto \
-                             FROM pedidoslineas pl \
-                             LEFT JOIN productos pr ON pr.IDProducto = pl.IDProducto \
-                             LEFT JOIN laboratorios l ON l.IDLaboratorio = pr.IDLaboratorio \
-                             LEFT JOIN rubros r ON r.IDRubro = pr.IDRubro \
-                             WHERE pl.IDPedido IN ({}) \
-                             ORDER BY pl.IDPedido, pl.Orden",
-                            in_list
-                        );
-                        if let Ok(pl_rows) = conn.query::<Row, _>(sql_pl) {
-                            for fila in &pl_rows {
-                                let id_ped = leer_texto(fila, "id_ped").parse::<u64>().unwrap_or(0);
-                                let Some(&id_glob) = ped_to_global.get(&id_ped) else {
-                                    continue;
-                                };
-                                out_l.push(LineaInterfarmaciaCruda {
-                                    id_envio_global: id_glob,
-                                    orden: leer_texto(fila, "orden").parse::<i32>().unwrap_or(0),
-                                    id_producto: leer_texto(fila, "id_producto").parse::<u64>().unwrap_or(0),
-                                    ean: leer_texto(fila, "ean"),
-                                    producto: leer_texto(fila, "producto"),
-                                    laboratorio: leer_texto(fila, "laboratorio"),
-                                    rubro: leer_texto(fila, "rubro"),
-                                    cantidad_enviada: leer_decimal(fila, "cant_env"),
-                                    cantidad_recibida: None,
-                                    costo_ppp: leer_decimal(fila, "costo_ppp"),
-                                    lote_vto: leer_texto_opcional(fila, "lote_vto"),
-                                    lote_fecha_vto: leer_texto_opcional(fila, "lote_fecha_vto"),
-                                });
-                            }
-                        }
-                    }
-
                     (out_e, out_l)
                 })
             })
@@ -701,7 +835,7 @@ pub fn cargar_interfarmacias_desde_mysql(
         envios_ace = ea;
         lineas_ace = la;
 
-        for h in branch_handles {
+        for h in worker_handles {
             if let Ok((eo, lo)) = h.join() {
                 envios_abiertos.extend(eo);
                 lineas_abiertas.extend(lo);
@@ -995,7 +1129,24 @@ fn aplicar_grupo_ajuste_mysql(
 
     let sesion_log = format!("usr={};dll=Stock;ver=12.4.2.1", operador_nombre.trim());
 
-    for renglon in renglones {
+    // Orden deterministico para reducir riesgo de deadlocks en `SELECT ... FOR UPDATE`.
+    let mut renglones_ordenados: Vec<&RenglonAjusteLocal> = renglones.iter().collect();
+    renglones_ordenados.sort_by(|a, b| {
+        let a_pid = a
+            .producto_id
+            .as_deref()
+            .and_then(|s| s.trim().parse::<i64>().ok());
+        let b_pid = b
+            .producto_id
+            .as_deref()
+            .and_then(|s| s.trim().parse::<i64>().ok());
+        a_pid
+            .cmp(&b_pid)
+            .then_with(|| a.producto_id.cmp(&b.producto_id))
+            .then_with(|| a.codigo.cmp(&b.codigo))
+    });
+
+    for renglon in renglones_ordenados {
         let producto_row: Option<(i64, f64, f64, f64)> = if let Some(pid_num) = renglon
             .producto_id
             .as_deref()
@@ -1043,12 +1194,13 @@ fn aplicar_grupo_ajuste_mysql(
             )
             .map_err(|_| ErrorNucleo::SinConexion)?;
 
-        if stock_actual.is_some() {
+        let nuevo_stock = if let Some(actual) = stock_actual {
             tx.exec_drop(
                 "UPDATE stock SET Cantidad = Cantidad + ? WHERE IDProducto = ?",
                 (delta, prod_id),
             )
             .map_err(|_| ErrorNucleo::SinConexion)?;
+            actual + delta
         } else {
             tx.exec_drop(
                 "INSERT INTO stock (IDProducto, Cantidad, Unidades, Minimo, maximo, seguridad) \
@@ -1056,7 +1208,8 @@ fn aplicar_grupo_ajuste_mysql(
                 (prod_id, delta),
             )
             .map_err(|_| ErrorNucleo::SinConexion)?;
-        }
+            delta
+        };
 
         // 4. Registro de movimiento en `stockmovimientos`.
         tx.exec_drop(
@@ -1073,11 +1226,11 @@ fn aplicar_grupo_ajuste_mysql(
         )
         .map_err(|_| ErrorNucleo::SinConexion)?;
 
-        // 5. Auditoria en `log_stock`.
+        // 5. Auditoria en `log_stock` usando el nuevo stock ya bloqueado en memoria.
         tx.exec_drop(
             "INSERT INTO log_stock (IDProducto, Cantidad, Unidades, Minimo, Log_Session, Log_Date, Log_Type) \
-             VALUES (?, (SELECT Cantidad FROM stock WHERE IDProducto = ?), 0, 0, ?, NOW(), 'UPDATE')",
-            (prod_id, prod_id, &sesion_log),
+             VALUES (?, ?, 0, 0, ?, NOW(), 'UPDATE')",
+            (prod_id, nuevo_stock, &sesion_log),
         )
         .map_err(|_| ErrorNucleo::SinConexion)?;
     }
@@ -1390,5 +1543,34 @@ mod tests {
                 Err(ErrorNucleo::IntegridadInvalida)
             ));
         }
+    }
+
+    #[test]
+    fn deduplicar_sucursales_excluye_adm_y_evita_ips_duplicadas() {
+        let unicas = deduplicar_sucursales_por_ip(crate::red::SUCURSALES_OFICIALES);
+        // 77 sucursales - S01 (ADM) - 3 IPs repetidas (10.0.50/51/52.10) = 73 anfitriones unicos.
+        assert_eq!(unicas.len(), 73);
+        assert!(unicas.iter().all(|s| s.id.0 != 1));
+
+        let mut pares = HashSet::new();
+        for suc in &unicas {
+            assert!(
+                pares.insert((suc.anfitrion_primario, suc.puerto)),
+                "IP duplicada tras deduplicacion: {}:{}",
+                suc.anfitrion_primario,
+                suc.puerto
+            );
+        }
+    }
+
+    #[test]
+    fn pool_opts_mysql_respeta_restricciones_acotadas() {
+        let opts = construir_pool_opts_mysql();
+        assert_eq!(opts.constraints().min(), 0);
+        assert_eq!(opts.constraints().max(), MAX_CONEXIONES_POOL_POR_HOST);
+        assert_eq!(espera_mysql_acotada_ms(0), 5_000);
+        assert_eq!(espera_mysql_acotada_ms(500), 3_000);
+        assert_eq!(espera_mysql_acotada_ms(8_000), 8_000);
+        assert_eq!(espera_mysql_acotada_ms(60_000), 15_000);
     }
 }

@@ -25,9 +25,29 @@ interface AppVersionState {
 // Current hardcoded version of the app
 export const CURRENT_APP_VERSION = 'v1.2.x (Build 2026.05.18)';
 
+const RECHECK_THROTTLE_MS = 10 * 60 * 1000; // 10 minutos mínimo entre re-chequeos automáticos
+
 // Make the state globally reactive
 export const useAppVersion = create<AppVersionState>((set, get) => {
     let subscription: ReturnType<typeof supabase.channel> | null = null;
+    let lastCheckedAt = 0;
+    let lifecycleListenersAttached = false;
+
+    const triggerThrottledRecheck = () => {
+        if (get().isChecking) return;
+        if (Date.now() - lastCheckedAt < RECHECK_THROTTLE_MS) return;
+        void get().checkForUpdates();
+    };
+
+    const handleVisibilityChange = () => {
+        if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
+            triggerThrottledRecheck();
+        }
+    };
+
+    const handleOnline = () => {
+        triggerThrottledRecheck();
+    };
 
     return {
         currentVersion: CURRENT_APP_VERSION,
@@ -36,18 +56,20 @@ export const useAppVersion = create<AppVersionState>((set, get) => {
         isChecking: false,
 
         checkForUpdates: async () => {
+            if (get().isChecking) return;
+            lastCheckedAt = Date.now();
             set({ isChecking: true });
             try {
                 const { data, error } = await supabase
                     .from('app_versions')
                     .select('*')
                     .eq('is_active', true)
-                    .single();
+                    .order('published_at', { ascending: false })
+                    .limit(1)
+                    .maybeSingle();
 
                 if (error) {
-                    if (error.code !== 'PGRST116') { // PGRST116 = no rows returned (normal if no active version)
-                        console.error('Error checking for updates:', error);
-                    }
+                    console.error('Error checking for updates:', error);
                     return;
                 }
 
@@ -58,6 +80,11 @@ export const useAppVersion = create<AppVersionState>((set, get) => {
                         latestVersion: data as AppVersion,
                         isUpdateAvailable: isDifferent
                     });
+                } else {
+                    set({
+                        latestVersion: null,
+                        isUpdateAvailable: false
+                    });
                 }
             } catch (err) {
                 console.error('Failed to check for updates:', err);
@@ -67,6 +94,12 @@ export const useAppVersion = create<AppVersionState>((set, get) => {
         },
 
         setupRealtimeSubscription: () => {
+            if (typeof window !== 'undefined' && typeof document !== 'undefined' && !lifecycleListenersAttached) {
+                document.addEventListener('visibilitychange', handleVisibilityChange);
+                window.addEventListener('online', handleOnline);
+                lifecycleListenersAttached = true;
+            }
+
             // Don't setup multiple subscriptions
             if (subscription) return;
 
@@ -113,6 +146,12 @@ export const useAppVersion = create<AppVersionState>((set, get) => {
         },
 
         cleanupSubscription: () => {
+            if (typeof window !== 'undefined' && typeof document !== 'undefined' && lifecycleListenersAttached) {
+                document.removeEventListener('visibilitychange', handleVisibilityChange);
+                window.removeEventListener('online', handleOnline);
+                lifecycleListenersAttached = false;
+            }
+
             if (subscription) {
                 supabase.removeChannel(subscription);
                 subscription = null;

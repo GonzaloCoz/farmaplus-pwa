@@ -15,6 +15,22 @@ import {
 
 const ACKNOWLEDGED_VERSION_KEY = 'farmaplus_acknowledged_version';
 
+class DesktopUpdateUnavailableError extends Error {
+    constructor(message: string) {
+        super(message);
+        this.name = 'DesktopUpdateUnavailableError';
+    }
+}
+
+const formatVersionLabel = (version: string) =>
+    /^v/i.test(version.trim()) ? version.trim() : `v${version.trim()}`;
+
+const reloadWithCacheBust = () => {
+    const u = new URL(window.location.href);
+    u.searchParams.set('update', String(Date.now()));
+    window.location.replace(u.toString());
+};
+
 export function AppUpdater() {
     const {
         isUpdateAvailable,
@@ -24,10 +40,10 @@ export function AppUpdater() {
         cleanupSubscription
     } = useAppVersion();
 
-    const [dismissed, setDismissed] = useState(false);
     const [showChangelog, setShowChangelog] = useState(false);
     const [changelogNotes, setChangelogNotes] = useState<string>('');
-    const reloadTimeoutRef = useRef<NodeJS.Timeout | null>(null);
+    const reloadTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+    const isUpdatingRef = useRef(false);
 
     useEffect(() => {
         checkForUpdates();
@@ -44,19 +60,54 @@ export function AppUpdater() {
         : false;
 
     const handleUpdate = () => {
-        if (!latestVersion) return;
+        if (!latestVersion || isUpdatingRef.current) return;
+        isUpdatingRef.current = true;
 
-        // Mark this version as acknowledged so the toast won't reappear
-        localStorage.setItem(ACKNOWLEDGED_VERSION_KEY, latestVersion.version);
+        const targetVersion = latestVersion.version;
+        const versionLabel = formatVersionLabel(targetVersion);
         setChangelogNotes(latestVersion.release_notes || 'Optimización del sistema y corrección de errores.');
 
-        const updatePromise = (async () => {
+        const updatePromise = (async (): Promise<'web' | 'desktop'> => {
+            const isDesktop =
+                typeof window !== 'undefined' &&
+                ('__TAURI_INTERNALS__' in window || '__TAURI__' in window);
+
+            if (isDesktop) {
+                try {
+                    const { check } = await import('@tauri-apps/plugin-updater');
+                    const { relaunch } = await import('@tauri-apps/plugin-process');
+                    const update = await check();
+                    if (!update) {
+                        throw new DesktopUpdateUnavailableError(
+                            'La actualización automática de escritorio no está disponible en este momento. Solicita el instalador actualizado a soporte.'
+                        );
+                    }
+                    try {
+                        const { invoke } = await import('@tauri-apps/api/core');
+                        await invoke('preparar_cierre_actualizacion');
+                    } catch {
+                        // Best-effort: permitir cierre limpio desde bandeja antes de instalar
+                    }
+                    await update.downloadAndInstall();
+                    await relaunch();
+                    return 'desktop';
+                } catch (desktopErr) {
+                    if (desktopErr instanceof DesktopUpdateUnavailableError) {
+                        throw desktopErr;
+                    }
+                    console.error('Desktop updater unavailable:', desktopErr);
+                    throw new DesktopUpdateUnavailableError(
+                        'La actualización automática de escritorio no está disponible en este equipo. Solicita el instalador actualizado a soporte.'
+                    );
+                }
+            }
+
             // 1. Limpiar Service Workers y CacheStorage de activos estáticos
-            // (IMPORTANTE: Esto NO toca localStorage ni IndexedDB, preservando la sesión del usuario y el tema)
+            // (IMPORTANTE: Esto NO toca localStorage ni el almacenamiento local de sesión)
             try {
                 if ('serviceWorker' in navigator) {
                     const registrations = await navigator.serviceWorker.getRegistrations();
-                    for (let registration of registrations) {
+                    for (const registration of registrations) {
                         await registration.unregister();
                     }
                 }
@@ -68,100 +119,92 @@ export function AppUpdater() {
                 console.warn('Error purgando cache de assets:', cacheErr);
             }
 
-            const isTauri = typeof window !== 'undefined' && ('__TAURI_INTERNALS__' in window || '__TAURI__' in window);
-            if (isTauri) {
-                try {
-                    const { invoke } = await import('@tauri-apps/api/core');
-                    const hasMiPlusUpdater = await invoke<boolean>('check_miplus_updater_status').catch(() => false);
-                    if (hasMiPlusUpdater) {
-                        const downloadUrl = (latestVersion as any).download_url || 
-                            'https://github.com/GonzaloCoz/farmaplus-pwa/releases/latest/download/MiPlus_Plex.zip';
-                        await invoke('apply_miplus_update', { downloadUrl });
-                        return;
-                    }
-
-                    const { check } = await import('@tauri-apps/plugin-updater');
-                    const { relaunch } = await import('@tauri-apps/plugin-process');
-                    const update = await check();
-                    if (update) {
-                        let downloaded = 0;
-                        let contentLength = 0;
-                        await update.downloadAndInstall((event) => {
-                            switch (event.event) {
-                                case 'Started':
-                                    contentLength = event.data.contentLength || 0;
-                                    break;
-                                case 'Progress':
-                                    downloaded += event.data.chunkLength;
-                                    break;
-                                case 'Finished':
-                                    break;
-                            }
-                        });
-                        await relaunch();
-                        return;
-                    }
-                } catch (tauriErr) {
-                    console.warn('Tauri update fallback:', tauriErr);
-                }
-            }
-
             // Pausa breve para feedback visual en modo Web
             await new Promise(resolve => setTimeout(resolve, 1500));
+            return 'web';
         })();
 
         sileo.promise(updatePromise, {
             loading: {
                 id: "app-updater-toast",
                 title: "Instalando versión",
-                description: `Descargando v${latestVersion.version} y aplicando cambios...`,
+                description: `Descargando ${versionLabel} y aplicando cambios...`,
             },
-            success: {
-                title: "Actualización exitosa",
-                description: "Aplicación actualizada correctamente.",
-                button: {
-                    title: "Ver novedades",
-                    onClick: () => {
-                        // Cancel automatic reload
-                        if (reloadTimeoutRef.current) {
-                            clearTimeout(reloadTimeoutRef.current);
-                            reloadTimeoutRef.current = null;
-                        }
-                        // Open the dialog
-                        setShowChangelog(true);
-                    }
+            success: (mode) => {
+                if (mode === 'desktop') {
+                    return {
+                        title: "Actualización instalada",
+                        description: "Reiniciando la aplicación...",
+                    };
                 }
+                return {
+                    title: "Actualización exitosa",
+                    description: "Aplicación actualizada correctamente.",
+                    button: {
+                        title: "Ver novedades",
+                        onClick: () => {
+                            // Cancel automatic reload
+                            if (reloadTimeoutRef.current) {
+                                clearTimeout(reloadTimeoutRef.current);
+                                reloadTimeoutRef.current = null;
+                            }
+                            // Open the dialog
+                            setShowChangelog(true);
+                        }
+                    }
+                };
             },
-            error: {
-                title: "Error al actualizar",
-                description: "Se recargará la aplicación de todos modos.",
+            error: (err) => {
+                if (err instanceof DesktopUpdateUnavailableError) {
+                    return {
+                        title: "Actualización automática no disponible",
+                        description: err.message,
+                        duration: 10000,
+                    };
+                }
+                return {
+                    title: "Error al actualizar",
+                    description: "No se pudo completar la actualización automática.",
+                    duration: 8000,
+                    button: {
+                        title: "Recargar ahora",
+                        onClick: reloadWithCacheBust,
+                    },
+                };
             }
         });
 
-        updatePromise.then(() => {
-            // Automatic reload in 6 seconds if they don't click "Ver novedades"
-            reloadTimeoutRef.current = setTimeout(() => {
-                window.location.href = window.location.href.split('?')[0] + '?update=' + new Date().getTime();
-            }, 6000);
-        }).catch(() => {
-            setTimeout(() => {
-                window.location.reload();
-            }, 1200);
-        });
+        updatePromise
+            .then((mode) => {
+                if (mode === 'web') {
+                    localStorage.setItem(ACKNOWLEDGED_VERSION_KEY, targetVersion);
+                    // Automatic reload in 6 seconds if they don't click "Ver novedades"
+                    reloadTimeoutRef.current = setTimeout(() => {
+                        reloadWithCacheBust();
+                    }, 6000);
+                }
+            })
+            .catch(() => {
+                // El error ya se muestra en el toast sin forzar recarga ni marcar como actualizada
+            })
+            .finally(() => {
+                isUpdatingRef.current = false;
+            });
     };
 
     const handleCloseChangelog = () => {
         setShowChangelog(false);
-        // Reload immediately
-        window.location.href = window.location.href.split('?')[0] + '?update=' + new Date().getTime();
+        // Reload immediately with cache-busting query param before hash
+        reloadWithCacheBust();
     };
 
     useEffect(() => {
-        if (isUpdateAvailable && latestVersion && !isAcknowledged && !dismissed) {
+        if (isUpdateAvailable && latestVersion && !isAcknowledged) {
+            const versionLabel = formatVersionLabel(latestVersion.version);
             sileo.info({
                 id: "app-updater-toast",
                 title: "Actualización disponible",
-                description: `Nueva versión v${latestVersion.version} lista para aplicar.`,
+                description: `Nueva versión ${versionLabel} lista para aplicar.`,
                 duration: null, // Keep open until action
                 button: {
                     title: "Actualizar ahora",
@@ -169,7 +212,7 @@ export function AppUpdater() {
                 }
             });
         }
-    }, [isUpdateAvailable, latestVersion, isAcknowledged, dismissed]);
+    }, [isUpdateAvailable, latestVersion, isAcknowledged]);
 
     return (
         <Dialog open={showChangelog} onOpenChange={(open) => !open && handleCloseChangelog()}>

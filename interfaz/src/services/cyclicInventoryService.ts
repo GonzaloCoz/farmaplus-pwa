@@ -245,10 +245,10 @@ export const cyclicInventoryService = {
             }
             const dedupedItems = Array.from(uniqueMap.values());
 
-            // Prepare items payload for the RPC function with dual casing for bulletproof SQL matching
+            // Prepare items payload matching save_cyclic_inventory_v2 (snake_case jsonb_to_recordset)
             const rpcItems = dedupedItems.map(item => {
                 const counted = (item.countedQuantity !== undefined && item.countedQuantity !== null)
-                    ? item.countedQuantity 
+                    ? item.countedQuantity
                     : (item.systemQuantity ?? 0);
                 const system = item.systemQuantity ?? 0;
 
@@ -257,19 +257,12 @@ export const cyclicInventoryService = {
                     name: item.name,
                     category: item.category,
                     cost: item.cost || 0,
-                    price: item.price || 0,
-                    countedQuantity: counted,
                     counted_quantity: counted,
-                    systemQuantity: system,
                     system_quantity: system,
                     status: item.status || 'pending',
-                    wasReadjusted: item.wasReadjusted || false,
                     was_readjusted: item.wasReadjusted || false,
-                    readjustmentReason: item.readjustmentReason,
                     readjustment_reason: item.readjustmentReason,
-                    shortageId: item.shortageId,
                     shortage_id: item.shortageId,
-                    surplusId: item.surplusId,
                     surplus_id: item.surplusId,
                     id_producto: item.id_producto
                 };
@@ -576,33 +569,45 @@ export const cyclicInventoryService = {
 
             const { data: blRows, error: blError } = await (supabase as any)
                 .from('branch_laboratories')
-                .select('*')
+                .select('laboratory, category, controlled_items, adjusted_items, progress_percentage, status, positive_units, negative_units, net_units, positive_value, negative_value, net_value')
                 .ilike('branch_name', branchName.trim())
                 .ilike('laboratory', labName.trim())
                 .eq('round', activeRound);
 
             if (blError || !blRows || blRows.length === 0) return;
 
-            for (const bl of blRows) {
-                const category = (bl.category || 'VARIOS').trim().toUpperCase();
-                await (supabase as any).from('cyclic_labs')
-                    .update({
-                        controlled_items: bl.controlled_items || 0,
-                        adjusted_items: bl.adjusted_items || 0,
-                        progress_percentage: bl.progress_percentage || 0,
-                        status: bl.status || 'pending',
-                        surplus_units: bl.positive_units || 0,
-                        shortage_units: Math.abs(bl.negative_units || 0),
-                        net_units: bl.net_units || 0,
-                        adjustment_value: Number(bl.positive_value || 0) + Math.abs(Number(bl.negative_value || 0)),
-                        balance_value: Number(bl.net_value || 0),
-                        last_counted_at: new Date().toISOString(),
-                        updated_at: new Date().toISOString()
+            const nowIso = new Date().toISOString();
+            const CONCURRENCY = 5;
+            for (let i = 0; i < blRows.length; i += CONCURRENCY) {
+                const batch = blRows.slice(i, i + CONCURRENCY);
+                const results = await Promise.all(
+                    batch.map((bl: any) => {
+                        const category = (bl.category || 'VARIOS').trim().toUpperCase();
+                        return (supabase as any).from('cyclic_labs')
+                            .update({
+                                controlled_items: bl.controlled_items || 0,
+                                adjusted_items: bl.adjusted_items || 0,
+                                progress_percentage: bl.progress_percentage || 0,
+                                status: bl.status || 'pending',
+                                surplus_units: bl.positive_units || 0,
+                                shortage_units: Math.abs(bl.negative_units || 0),
+                                net_units: bl.net_units || 0,
+                                adjustment_value: Number(bl.positive_value || 0) + Math.abs(Number(bl.negative_value || 0)),
+                                balance_value: Number(bl.net_value || 0),
+                                last_counted_at: nowIso,
+                                updated_at: nowIso
+                            })
+                            .eq('branch_slug', cleanBranch)
+                            .ilike('laboratory', bl.laboratory.trim())
+                            .eq('category', category)
+                            .eq('round', activeRound);
                     })
-                    .eq('branch_slug', cleanBranch)
-                    .ilike('laboratory', bl.laboratory.trim())
-                    .eq('category', category)
-                    .eq('round', activeRound);
+                );
+                results.forEach(({ error }) => {
+                    if (error) {
+                        console.error('[CyclicService] Error updating cyclic_labs row:', error);
+                    }
+                });
             }
         } catch (e) {
             console.error('[CyclicService] Error syncing to cyclic_labs:', e);
@@ -851,7 +856,7 @@ export const cyclicInventoryService = {
         // Enrutamiento aislado para Saladillo a cyclic_labs
         if (branchName && normalizeString(branchName).toLowerCase() === 'saladillo') {
             const { data, error } = await (supabase as any).from('cyclic_labs')
-                .select('*')
+                .select('laboratory, category, status, total_items, controlled_items, progress_percentage, adjustment_value, balance_value, system_units, shortage_units, surplus_units, net_units, round')
                 .eq('branch_slug', 'saladillo')
                 .neq('state', 'hibernated');
 
@@ -890,7 +895,9 @@ export const cyclicInventoryService = {
         const limit = 1000;
 
         while (true) {
-            let query = supabase.from('branch_laboratories').select('*');
+            let query = (supabase as any)
+                .from('branch_laboratories')
+                .select('laboratory, category, status, total_items, controlled_items, progress_percentage, negative_value, positive_value, net_value, total_system_units, negative_units, positive_units, net_units, round');
             if (branchName) {
                 const cleanBranch = normalizeString(branchName);
                 query = query.or(`branch_name.eq.${cleanBranch},branch_name.eq.${branchName.trim()}`);

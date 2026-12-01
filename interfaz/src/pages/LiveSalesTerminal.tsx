@@ -351,9 +351,14 @@ export default function LiveSalesTerminal() {
             return;
         }
 
-        const fetchLiveSales = async () => {
-            if (isCancelled) return;
+        let isFetching = false;
 
+        const fetchLiveSales = async () => {
+            if (isCancelled || isFetching) return;
+            if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+            isFetching = true;
+
+            try {
             if (streamMode === 'multi_live') {
                 // ==========================================
                 // MODO RED GLOBAL: Round-Robin Ultra Fluido (24 por tick)
@@ -857,14 +862,27 @@ export default function LiveSalesTerminal() {
                     setLiveStatusText(`Reintentando (${selectedBranch.name})`);
                 }
             }
+            } finally {
+                isFetching = false;
+            }
         };
 
-        fetchLiveSales();
-        const pollInterval = setInterval(fetchLiveSales, streamMode === 'multi_live' ? 2500 : 2000);
+        const handleVisibilityChange = () => {
+            if (typeof document !== 'undefined' && document.visibilityState === 'visible' && !isCancelled) {
+                void fetchLiveSales();
+            }
+        };
+
+        void fetchLiveSales();
+        const pollInterval = setInterval(() => {
+            void fetchLiveSales();
+        }, streamMode === 'multi_live' ? 2500 : 2000);
+        document.addEventListener('visibilitychange', handleVisibilityChange);
 
         return () => {
             isCancelled = true;
             clearInterval(pollInterval);
+            document.removeEventListener('visibilitychange', handleVisibilityChange);
         };
     }, [liveBranchId, currentBranches, streamMode, VERIFIED_BRANCHES]);
 

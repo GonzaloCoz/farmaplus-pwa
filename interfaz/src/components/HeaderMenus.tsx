@@ -2,8 +2,10 @@ import { useState, useEffect, useMemo, useRef } from "react";
 import { Popover as PopoverPrimitive } from "@base-ui/react/popover";
 import { motion } from "motion/react";
 import { Bell01 as Bell, Settings01 as Settings, Moon01 as Moon, Sun, Trash01 as Trash2, CheckCircle as Check, MessageSquare01 as MessageSquare, XClose as XIcon, InfoCircle, AlertTriangle as ErrorIcon, AlertCircle as WarningIcon } from '@untitledui/icons';
-import { HugeiconsIcon } from "@hugeicons/react";
+import { HugeiconsIcon, type IconSvgElement } from "@hugeicons/react";
 import ChatIcon from "@hugeicons/core-free-icons/ChatIcon";
+import ChatNotificationIcon from "@hugeicons/core-free-icons/ChatNotificationIcon";
+import { supabase } from "@/integrations/supabase/client";
 import { MessagesDialog } from "@/components/dialog-sidebar/messages-dialog";
 import { Dialog, DialogHeader, DialogTitle, DialogPopup, DialogPanel } from "@/components/ui/dialog";
 import { TabsSubtle, TabsSubtleItem, TabsSubtlePanel } from "@/components/ui/tabs-subtle";
@@ -36,8 +38,32 @@ import { cn } from "@/lib/utils";
 import { fontWeights } from "@/lib/font-weight";
 import {
   contarMensajesNoLeidos,
+  esConversacionRelevanteParaOperador,
+  esGrupoRelevanteParaOperador,
+  registrarConversacionConocida,
+  registrarGrupoConocido,
   suscribirConteoNoLeidos,
 } from "@/services/mensajeriaService";
+
+// Versión duotone de ChatNotificationIcon (burbuja con relleno translúcido + punto de aviso destacado)
+const ChatNotificationDuotoneIcon: IconSvgElement = ChatNotificationIcon.map(
+  ([tag, attrs], index): IconSvgElement[number] => {
+    if (index === 0) {
+      return [tag, { ...attrs, fill: "currentColor", fillOpacity: 0.18 }];
+    }
+    if (index === 1) {
+      return [
+        tag,
+        {
+          ...attrs,
+          fill: "var(--notification-unread)",
+          stroke: "var(--notification-unread)",
+        },
+      ];
+    }
+    return [tag, attrs];
+  }
+);
 
 // --- Tab types for the notification panel ---
 type NotifTab = 'mensajes' | 'mencionado' | 'todas';
@@ -214,7 +240,7 @@ export function MessagesMenu() {
           )}
         </button>
       </div>
-      <MessagesDialog open={open} onOpenChange={setOpen} />
+      {open && <MessagesDialog open={open} onOpenChange={setOpen} />}
     </>
   );
 }
@@ -222,6 +248,12 @@ export function MessagesMenu() {
 export function NotificationsMenu() {
   const [open, setOpen] = useState(false);
   const [showMessagesDialog, setShowMessagesDialog] = useState(false);
+  const [pendingChatContext, setPendingChatContext] = useState<{
+    id: number;
+    text: string;
+    targetBranch: string | null;
+  } | null>(null);
+  const chatContextSeqRef = useRef(0);
   const [unreadMessagesCount, setUnreadMessagesCount] = useState(0);
   const actionsRef = useRef<{ unmount: () => void; close: () => void } | null>(null);
   const shape = useShape();
@@ -232,6 +264,16 @@ export function NotificationsMenu() {
       const flagged = event as Event & { _miplusHandled?: boolean };
       if (flagged._miplusHandled) return;
       flagged._miplusHandled = true;
+      const detail = (event as CustomEvent<{ text?: string; targetBranch?: string }>).detail;
+      const text = detail?.text?.trim();
+      if (text) {
+        chatContextSeqRef.current += 1;
+        setPendingChatContext({
+          id: chatContextSeqRef.current,
+          text,
+          targetBranch: detail?.targetBranch?.trim() || null,
+        });
+      }
       setOpen(false);
       setShowMessagesDialog(true);
     };
@@ -249,10 +291,166 @@ export function NotificationsMenu() {
 
   useEffect(() => {
     const unsub = suscribirConteoNoLeidos(setUnreadMessagesCount);
-    if (user?.id) {
-      void contarMensajesNoLeidos(user.id);
-    }
-    return unsub;
+    if (!user?.id) return unsub;
+
+    const uid = user.id;
+    let disposed = false;
+    let debounceTimer: ReturnType<typeof setTimeout> | null = null;
+    let inFlight = false;
+    let pendingRefresh = false;
+
+    const refreshUnreadCount = async () => {
+      if (disposed) return;
+      if (inFlight) {
+        pendingRefresh = true;
+        return;
+      }
+      inFlight = true;
+      try {
+        await contarMensajesNoLeidos(uid);
+      } finally {
+        inFlight = false;
+        if (pendingRefresh && !disposed) {
+          pendingRefresh = false;
+          scheduleUnreadRefresh();
+        }
+      }
+    };
+
+    const scheduleUnreadRefresh = () => {
+      if (disposed) return;
+      if (debounceTimer) clearTimeout(debounceTimer);
+      debounceTimer = setTimeout(() => {
+        debounceTimer = null;
+        void refreshUnreadCount();
+      }, 1500);
+    };
+
+    void refreshUnreadCount();
+
+    const handleDirectConversationEvent = (payload: { new?: unknown }) => {
+      const row = payload.new as { id?: string } | undefined;
+      if (row?.id) {
+        registrarConversacionConocida(uid, row.id);
+      }
+      scheduleUnreadRefresh();
+    };
+
+    const handleGroupMemberEvent = (payload: { new?: unknown }) => {
+      const row = payload.new as { grupo_id?: string } | undefined;
+      if (row?.grupo_id) {
+        registrarGrupoConocido(uid, row.grupo_id);
+      }
+      scheduleUnreadRefresh();
+    };
+
+    // Escucha en vivo mensajes nuevos / leídos (directos y grupales) aunque el diálogo de chat esté cerrado
+    const ch = supabase
+      .channel(`miplus-unread-chat-${uid}-${Math.random().toString(36).slice(2, 8)}`)
+      .on(
+        "postgres_changes",
+        {
+          event: "INSERT",
+          schema: "public",
+          table: "conversaciones_directas",
+          filter: `operador_menor=eq.${uid}`,
+        },
+        handleDirectConversationEvent
+      )
+      .on(
+        "postgres_changes",
+        {
+          event: "INSERT",
+          schema: "public",
+          table: "conversaciones_directas",
+          filter: `operador_mayor=eq.${uid}`,
+        },
+        handleDirectConversationEvent
+      )
+      .on(
+        "postgres_changes",
+        {
+          event: "UPDATE",
+          schema: "public",
+          table: "conversaciones_directas",
+          filter: `operador_menor=eq.${uid}`,
+        },
+        handleDirectConversationEvent
+      )
+      .on(
+        "postgres_changes",
+        {
+          event: "UPDATE",
+          schema: "public",
+          table: "conversaciones_directas",
+          filter: `operador_mayor=eq.${uid}`,
+        },
+        handleDirectConversationEvent
+      )
+      .on(
+        "postgres_changes",
+        { event: "INSERT", schema: "public", table: "mensajes_directos" },
+        (payload) => {
+          const row = payload.new as { remitente_id?: string; conversacion_id?: string } | undefined;
+          if (!row?.remitente_id || row.remitente_id === uid) return;
+          if (row.conversacion_id && !esConversacionRelevanteParaOperador(uid, row.conversacion_id)) {
+            return;
+          }
+          scheduleUnreadRefresh();
+        }
+      )
+      .on(
+        "postgres_changes",
+        { event: "UPDATE", schema: "public", table: "mensajes_directos" },
+        (payload) => {
+          const row = payload.new as { remitente_id?: string; conversacion_id?: string } | undefined;
+          if (row?.remitente_id && row.remitente_id === uid) return;
+          if (row?.conversacion_id && !esConversacionRelevanteParaOperador(uid, row.conversacion_id)) {
+            return;
+          }
+          scheduleUnreadRefresh();
+        }
+      )
+      .on(
+        "postgres_changes",
+        {
+          event: "INSERT",
+          schema: "public",
+          table: "miembros_grupo_mensajeria",
+          filter: `operador_id=eq.${uid}`,
+        },
+        handleGroupMemberEvent
+      )
+      .on(
+        "postgres_changes",
+        {
+          event: "UPDATE",
+          schema: "public",
+          table: "miembros_grupo_mensajeria",
+          filter: `operador_id=eq.${uid}`,
+        },
+        handleGroupMemberEvent
+      )
+      .on(
+        "postgres_changes",
+        { event: "INSERT", schema: "public", table: "mensajes_grupo" },
+        (payload) => {
+          const row = payload.new as { remitente_id?: string; grupo_id?: string } | undefined;
+          if (!row?.remitente_id || row.remitente_id === uid) return;
+          if (row.grupo_id && !esGrupoRelevanteParaOperador(uid, row.grupo_id)) {
+            return;
+          }
+          scheduleUnreadRefresh();
+        }
+      )
+      .subscribe();
+
+    return () => {
+      disposed = true;
+      if (debounceTimer) clearTimeout(debounceTimer);
+      unsub();
+      void supabase.removeChannel(ch);
+    };
   }, [user?.id]);
 
   const totalHeaderBadge = unreadCount + unreadMessagesCount;
@@ -358,24 +556,27 @@ export function NotificationsMenu() {
                         type="button"
                         variant="ghost"
                         size="icon-sm"
-                        aria-label="Mensajes"
-                        title="Mensajes"
+                        aria-label={
+                          unreadMessagesCount > 0
+                            ? `Mensajes (${unreadMessagesCount} sin leer)`
+                            : "Mensajes"
+                        }
+                        title={
+                          unreadMessagesCount > 0
+                            ? `${unreadMessagesCount} ${unreadMessagesCount === 1 ? "mensaje sin leer" : "mensajes sin leer"}`
+                            : "Mensajes"
+                        }
                         className="relative"
                         onClick={() => {
                           setOpen(false);
                           setShowMessagesDialog(true);
                         }}
                       >
-                        <HugeiconsIcon icon={ChatIcon} size={16} strokeWidth={1.8} />
-                        {unreadMessagesCount > 0 && (
-                          <span
-                            className="absolute -top-1 -right-1 min-w-[15px] h-[15px] px-1 rounded-full bg-[var(--notification-unread)] text-white dark:text-zinc-950 text-[9px] font-bold tabular-nums flex items-center justify-center ring-2 ring-background shadow-sm"
-                            role="status"
-                            aria-label={`${unreadMessagesCount} mensajes sin leer`}
-                          >
-                            {unreadMessagesCount}
-                          </span>
-                        )}
+                        <HugeiconsIcon
+                          icon={unreadMessagesCount > 0 ? ChatNotificationDuotoneIcon : ChatIcon}
+                          size={17}
+                          strokeWidth={1.8}
+                        />
                       </Button>
 
                       <PopoverPrimitive.Close
@@ -585,7 +786,16 @@ export function NotificationsMenu() {
       </PopoverPrimitive.Portal>
       </PopoverPrimitive.Root>
 
-      <MessagesDialog open={showMessagesDialog} onOpenChange={setShowMessagesDialog} />
+      {showMessagesDialog && (
+        <MessagesDialog
+          open={showMessagesDialog}
+          onOpenChange={(next) => {
+            setShowMessagesDialog(next);
+            if (!next) setPendingChatContext(null);
+          }}
+          initialContext={pendingChatContext}
+        />
+      )}
     </>
   );
 }

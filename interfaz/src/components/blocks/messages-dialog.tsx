@@ -513,16 +513,24 @@ interface QuotedMessageItem extends QueuedMessage {
   author?: string;
 }
 
+export interface MessagesDialogInitialContext {
+  id: number;
+  text: string;
+  targetBranch: string | null;
+}
+
 export interface MessagesDialogProps {
   open?: boolean;
   defaultOpen?: boolean;
   onOpenChange?: (open: boolean) => void;
+  initialContext?: MessagesDialogInitialContext | null;
 }
 
 export function MessagesDialog({
   open,
   defaultOpen,
   onOpenChange,
+  initialContext,
 }: MessagesDialogProps) {
   const { user } = useUser();
   const icons = useIcons();
@@ -559,8 +567,26 @@ export function MessagesDialog({
     targetBranch: string | null;
   } | null>(null);
   const pendingDraftTextRef = useRef<string | null>(null);
+  const lastAppliedContextIdRef = useRef<number | null>(null);
 
   useEffect(() => {
+    if (!initialContext) return;
+    if (lastAppliedContextIdRef.current === initialContext.id) return;
+    const text = initialContext.text.trim();
+    if (!text) return;
+    lastAppliedContextIdRef.current = initialContext.id;
+    pendingDraftTextRef.current = text;
+    setValue((prev) => (prev.trim() ? `${prev.trim()}\n\n${text}` : text));
+    setPendingContext({
+      id: initialContext.id,
+      text,
+      targetBranch: initialContext.targetBranch?.trim() || null,
+    });
+  }, [initialContext]);
+
+  useEffect(() => {
+    // Si el contenedor padre provee initialContext, no duplicar manejo desde window
+    if (initialContext !== undefined) return;
     const handleChatContext = (event: Event) => {
       const detail = (event as CustomEvent<{ text?: string; targetBranch?: string }>).detail;
       const text = detail?.text?.trim();
@@ -575,7 +601,7 @@ export function MessagesDialog({
     };
     window.addEventListener("miplus:open-chat-context", handleChatContext);
     return () => window.removeEventListener("miplus:open-chat-context", handleChatContext);
-  }, []);
+  }, [initialContext]);
   const [files, setFiles] = useState<File[]>([]);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [editingMessageId, setEditingMessageId] = useState<string | null>(null);
@@ -638,16 +664,25 @@ export function MessagesDialog({
   const typingTimeoutsRef = useRef<Record<string, ReturnType<typeof setTimeout>>>({});
   const stopTypingTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const lastTypingSentAtRef = useRef<number>(0);
+  const hasLoadedThreadsRef = useRef<boolean>(false);
+  const loadingMensajeriaRef = useRef<boolean>(false);
+  const pendingReloadRef = useRef<boolean>(false);
+  const reloadDebounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   // Sincroniza el conteo global de no leídos cada vez que cambian los badges
   useEffect(() => {
-    if (!user?.id) return;
+    if (!open || !user?.id || !hasLoadedThreadsRef.current) return;
     const total = threads.reduce((acc, t) => acc + (t.badge || 0), 0);
     notificarCambioNoLeidos(total);
-  }, [threads, user?.id]);
+  }, [open, threads, user?.id]);
 
   const cargarDatosMensajeria = useCallback(async () => {
     if (!user?.id) return;
+    if (loadingMensajeriaRef.current) {
+      pendingReloadRef.current = true;
+      return;
+    }
+    loadingMensajeriaRef.current = true;
     try {
       await asegurarIdentidad(user.id, user.username || user.id);
       const res = await listarContactosYConversaciones(user.id, user.username || user.id);
@@ -690,6 +725,7 @@ export function MessagesDialog({
         ? [borradorActivo, ...mappedThreads]
         : mappedThreads;
 
+      hasLoadedThreadsRef.current = true;
       setThreads(threadsFinales);
 
       setMessagesByThread((prev) => {
@@ -761,20 +797,42 @@ export function MessagesDialog({
       }
     } catch (err) {
       console.warn("[MessagesDialog] Error cargando mensajeria:", err);
+    } finally {
+      loadingMensajeriaRef.current = false;
+      if (pendingReloadRef.current && openRef.current) {
+        pendingReloadRef.current = false;
+        void cargarDatosMensajeria();
+      }
     }
   }, [user?.id, user?.username]);
 
+  const scheduleCargarDatosMensajeria = useCallback(() => {
+    if (!openRef.current) return;
+    if (reloadDebounceTimerRef.current) {
+      clearTimeout(reloadDebounceTimerRef.current);
+    }
+    reloadDebounceTimerRef.current = setTimeout(() => {
+      reloadDebounceTimerRef.current = null;
+      if (openRef.current) {
+        void cargarDatosMensajeria();
+      }
+    }, 800);
+  }, [cargarDatosMensajeria]);
+
   useEffect(() => {
-    if (!user?.id) return;
+    if (!open || !user?.id) return;
     void cargarDatosMensajeria();
   }, [open, user?.id, cargarDatosMensajeria]);
 
-  // Respaldo de sincronizacion cada 5s mientras el dialogo esta abierto
+  // Respaldo de sincronizacion cada 60s mientras el dialogo esta abierto y visible
   useEffect(() => {
     if (!open || !user?.id) return;
     const id = setInterval(() => {
+      if (typeof document !== "undefined" && document.visibilityState !== "visible") {
+        return;
+      }
       void cargarDatosMensajeria();
-    }, 5000);
+    }, 60_000);
     return () => clearInterval(id);
   }, [open, user?.id, cargarDatosMensajeria]);
 
@@ -800,14 +858,14 @@ export function MessagesDialog({
 
   // Suscripción Realtime a mensajes, conversaciones y evento typing
   useEffect(() => {
-    if (!user?.id) return;
+    if (!open || !user?.id) return;
 
     const sub = suscribirMensajeriaRealtime({
       userId: user.id,
       onMensajeInsertado: async (fila) => {
         const hiloConocido = threadsRef.current.find((t) => t.id === fila.conversacion_id);
         if (!hiloConocido) {
-          await cargarDatosMensajeria();
+          // No recargar ante mensajes de conversaciones ajenas; las nuevas del usuario llegan por onConversacionCambiada
           return;
         }
 
@@ -819,7 +877,6 @@ export function MessagesDialog({
         });
 
         if (!descifrado) {
-          await cargarDatosMensajeria();
           return;
         }
 
@@ -929,11 +986,15 @@ export function MessagesDialog({
             delete copia[fila.id];
             return copia;
           });
-        } else if (tipo === "INSERT") {
-          void cargarDatosMensajeria();
+        } else if (
+          tipo === "INSERT" ||
+          (tipo === "UPDATE" && !threadsRef.current.some((t) => t.id === fila.id))
+        ) {
+          scheduleCargarDatosMensajeria();
         }
       },
       onTyping: (evento) => {
+        if (!threadsRef.current.some((t) => t.id === evento.conversacionId)) return;
         setTypingByThread((prev) => ({
           ...prev,
           [evento.conversacionId]: evento.typing,
@@ -952,24 +1013,32 @@ export function MessagesDialog({
         }
       },
       onSync: (evento) => {
+        const esDelUsuario =
+          threadsRef.current.some((t) => t.id === evento.conversacionId) ||
+          Boolean(evento.targetUserIds?.includes(user.id));
+        if (!esDelUsuario) return;
         setTypingByThread((prev) => ({
           ...prev,
           [evento.conversacionId]: false,
         }));
-        void cargarDatosMensajeria();
+        scheduleCargarDatosMensajeria();
       },
     });
 
     realtimeRef.current = sub;
     const timersRef = typingTimeoutsRef.current;
     return () => {
+      if (reloadDebounceTimerRef.current) {
+        clearTimeout(reloadDebounceTimerRef.current);
+        reloadDebounceTimerRef.current = null;
+      }
       sub.cerrar();
       realtimeRef.current = null;
       for (const t of Object.values(timersRef)) {
         clearTimeout(t);
       }
     };
-  }, [user?.id, user?.username, cargarDatosMensajeria]);
+  }, [open, user?.id, user?.username, scheduleCargarDatosMensajeria]);
 
   // Float the composer over the transcript: measure it to reserve scroll
   // padding, and keep the transcript pinned to the latest message.
@@ -1313,11 +1382,12 @@ export function MessagesDialog({
     if (!user?.id || creatingGroup) return;
     if (groupName.trim().length < 2) return;
     setCreatingGroup(true);
+    const targetMemberIds = [...groupMemberIds];
     try {
       const grupo = await crearGrupoMensajeria({
         userId: user.id,
         nombre: groupName,
-        miembroIds: groupMemberIds,
+        miembroIds: targetMemberIds,
       });
       setNewGroupOpen(false);
       setGroupName("");
@@ -1325,7 +1395,7 @@ export function MessagesDialog({
       setGroupMemberQuery("");
       await cargarDatosMensajeria();
       setActiveId(grupo.id);
-      void realtimeRef.current?.enviarSync(grupo.id);
+      void realtimeRef.current?.enviarSync(grupo.id, targetMemberIds);
     } catch (err) {
       console.warn("[MessagesDialog] Error creando grupo:", err);
     } finally {
@@ -2462,7 +2532,10 @@ export function MessagesDialog({
                               mensajeId: msgId,
                             });
                           }
-                          void realtimeRef.current?.enviarSync(targetThreadId);
+                          void realtimeRef.current?.enviarSync(
+                            targetThreadId,
+                            currentThread.contactId ? [currentThread.contactId] : undefined
+                          );
                         } catch {
                           setMessagesByThread((prev) => ({
                             ...prev,
@@ -2815,7 +2888,7 @@ export function MessagesDialog({
                       onClick={async () => {
                         await agregarMiembrosGrupo(currentThread.id, [c.id]);
                         await cargarDatosMensajeria();
-                        void realtimeRef.current?.enviarSync(currentThread.id);
+                        void realtimeRef.current?.enviarSync(currentThread.id, [c.id]);
                       }}
                       className="flex w-full items-center justify-between rounded-md px-2 py-1 text-left text-[12px] hover:bg-hover"
                     >

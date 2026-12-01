@@ -16,10 +16,59 @@ if (!SUPABASE_URL || !SUPABASE_ANON_KEY) {
 // Import the supabase client like this:
 // import { supabase } from "@/integrations/supabase/client";
 
+let activeBranchHeader: string | null = null;
+
+function sanitizeBranchHeader(branch?: string | null): string | null {
+  if (!branch) return null;
+  const cleaned = branch
+    .trim()
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/[^a-zA-Z0-9_-]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .toUpperCase()
+    .slice(0, 64);
+  return cleaned || null;
+}
+
+function readInitialBranchHeader(): string | null {
+  try {
+    if (typeof localStorage === "undefined") return null;
+    const raw = localStorage.getItem("farmaplus_user");
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    return sanitizeBranchHeader(parsed?.branchName || parsed?.branchSheet);
+  } catch {
+    return null;
+  }
+}
+
+activeBranchHeader = readInitialBranchHeader();
+
+export function setSupabaseBranchHeader(branchName?: string | null): void {
+  activeBranchHeader = sanitizeBranchHeader(branchName);
+}
+
+const fetchWithBranchHeader: typeof fetch = (input, init) => {
+  if (!activeBranchHeader) {
+    return fetch(input, init);
+  }
+  const baseHeaders =
+    init?.headers ?? (input instanceof Request ? input.headers : undefined);
+  const headers = new Headers(baseHeaders);
+  if (!headers.has("X-MiPlus-Sucursal")) {
+    headers.set("X-MiPlus-Sucursal", activeBranchHeader);
+  }
+  return fetch(input, { ...init, headers });
+};
+
 export const supabase = createClient<Database>(SUPABASE_URL, SUPABASE_ANON_KEY, {
   auth: {
     storage: localStorage,
     persistSession: true,
     autoRefreshToken: true,
-  }
+  },
+  global: {
+    fetch: fetchWithBranchHeader,
+  },
 });

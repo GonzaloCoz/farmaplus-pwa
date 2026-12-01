@@ -118,6 +118,67 @@ const BUCKET_ADJUNTOS = "mensajeria-sellada";
 const MAX_TAMANO_ADJUNTO_BYTES = 15 * 1024 * 1024;
 const MAX_LADO_IMAGEN_PX = 1600;
 const oyentesNoLeidos = new Set<(total: number) => void>();
+const conversacionesConocidasPorOperador = new Map<string, Set<string>>();
+const conversacionesCargadasPorOperador = new Set<string>();
+const gruposConocidosPorOperador = new Map<string, Set<string>>();
+const gruposCargadosPorOperador = new Set<string>();
+const conteoEnVueloPorOperador = new Map<string, Promise<number>>();
+
+export function registrarConversacionConocida(userId: string, conversacionId: string): void {
+  if (!userId || !conversacionId) return;
+  let set = conversacionesConocidasPorOperador.get(userId);
+  if (!set) {
+    set = new Set<string>();
+    conversacionesConocidasPorOperador.set(userId, set);
+  }
+  set.add(conversacionId);
+}
+
+function sincronizarConversacionesConocidas(userId: string, convIds: string[]): void {
+  const prev = conversacionesConocidasPorOperador.get(userId);
+  const next = new Set<string>(convIds);
+  if (prev && !conversacionesCargadasPorOperador.has(userId)) {
+    for (const id of prev) {
+      next.add(id);
+    }
+  }
+  conversacionesConocidasPorOperador.set(userId, next);
+  conversacionesCargadasPorOperador.add(userId);
+}
+
+export function esConversacionRelevanteParaOperador(userId: string, conversacionId: string): boolean {
+  if (!userId || !conversacionId) return false;
+  if (!conversacionesCargadasPorOperador.has(userId)) return true;
+  return Boolean(conversacionesConocidasPorOperador.get(userId)?.has(conversacionId));
+}
+
+export function registrarGrupoConocido(userId: string, grupoId: string): void {
+  if (!userId || !grupoId) return;
+  let set = gruposConocidosPorOperador.get(userId);
+  if (!set) {
+    set = new Set<string>();
+    gruposConocidosPorOperador.set(userId, set);
+  }
+  set.add(grupoId);
+}
+
+function sincronizarGruposConocidos(userId: string, grupoIds: string[]): void {
+  const prev = gruposConocidosPorOperador.get(userId);
+  const next = new Set<string>(grupoIds);
+  if (prev && !gruposCargadosPorOperador.has(userId)) {
+    for (const id of prev) {
+      next.add(id);
+    }
+  }
+  gruposConocidosPorOperador.set(userId, next);
+  gruposCargadosPorOperador.add(userId);
+}
+
+export function esGrupoRelevanteParaOperador(userId: string, grupoId: string): boolean {
+  if (!userId || !grupoId) return false;
+  if (!gruposCargadosPorOperador.has(userId)) return true;
+  return Boolean(gruposConocidosPorOperador.get(userId)?.has(grupoId));
+}
 
 function bytesToBase64(bytes: Uint8Array): string {
   let bin = "";
@@ -959,6 +1020,9 @@ export async function listarContactosYConversaciones(
 
   const conversaciones = convRes.data ?? [];
   const convIds = conversaciones.map((c) => c.id);
+  if (!convRes.error) {
+    sincronizarConversacionesConocidas(userId, convIds);
+  }
 
   let filasMensajes: MensajeDirectoRow[] = [];
   if (convIds.length > 0) {
@@ -1063,6 +1127,10 @@ export async function listarContactosYConversaciones(
     const grupos = !gruposErr && gruposData ? gruposData : [];
     const grupoIds = grupos.map((g) => g.id);
 
+    if (!gruposErr && grupoIds.length === 0) {
+      sincronizarGruposConocidos(userId, []);
+    }
+
     if (grupoIds.length > 0) {
       const [miembrosRes, msgGrupoRes] = await Promise.all([
         supabase
@@ -1081,6 +1149,13 @@ export async function listarContactosYConversaciones(
         const arr = miembrosPorGrupo.get(m.grupo_id) ?? [];
         arr.push(m);
         miembrosPorGrupo.set(m.grupo_id, arr);
+      }
+
+      if (!miembrosRes.error) {
+        const misGrupoIds = grupos
+          .filter((g) => (miembrosPorGrupo.get(g.id) ?? []).some((m) => m.operador_id === userId))
+          .map((g) => g.id);
+        sincronizarGruposConocidos(userId, misGrupoIds);
       }
 
       const msgsPorGrupo = new Map<string, MensajeGrupoRow[]>();
@@ -1249,6 +1324,7 @@ export async function crearOAbrirConversacion(
     throw errorBusqueda;
   }
   if (existente) {
+    registrarConversacionConocida(userId, existente.id);
     return existente;
   }
 
@@ -1265,6 +1341,7 @@ export async function crearOAbrirConversacion(
     throw errorInsert ?? new Error("No se pudo crear la conversacion directa");
   }
 
+  registrarConversacionConocida(userId, creada.id);
   return creada;
 }
 
@@ -1483,6 +1560,7 @@ export async function crearGrupoMensajeria(params: {
     throw errMiembros;
   }
 
+  registrarGrupoConocido(params.userId, grupo.id);
   return grupo;
 }
 
@@ -1684,6 +1762,7 @@ export async function salirDeGrupo(grupoId: string, userId: string): Promise<voi
   if (error) {
     throw error;
   }
+  gruposConocidosPorOperador.get(userId)?.delete(grupoId);
 }
 
 export async function agregarMiembrosGrupo(
@@ -1733,50 +1812,81 @@ export async function eliminarMensajePropio(params: {
 }
 
 export async function contarMensajesNoLeidos(userId: string): Promise<number> {
-  const { data: convs } = await supabase
-    .from("conversaciones_directas")
-    .select("id")
-    .or(`operador_menor.eq.${userId},operador_mayor.eq.${userId}`);
+  const enVuelo = conteoEnVueloPorOperador.get(userId);
+  if (enVuelo) return enVuelo;
 
-  const convIds = (convs ?? []).map((c) => c.id);
-  let total = 0;
+  const tarea = (async () => {
+    const { data: convs, error: convErr } = await supabase
+      .from("conversaciones_directas")
+      .select("id")
+      .or(`operador_menor.eq.${userId},operador_mayor.eq.${userId}`);
 
-  if (convIds.length > 0) {
-    const { count } = await supabase
-      .from("mensajes_directos")
-      .select("id", { count: "exact", head: true })
-      .in("conversacion_id", convIds)
-      .neq("remitente_id", userId)
-      .lt("estado", 3);
-    total += count ?? 0;
-  }
+    const convIds = (convs ?? []).map((c) => c.id);
+    if (!convErr) {
+      sincronizarConversacionesConocidas(userId, convIds);
+    }
+    let total = 0;
 
-  try {
-    const { data: misGrupos } = await supabase
-      .from("miembros_grupo_mensajeria")
-      .select("grupo_id, ultimo_leido_en, unido_en, vaciado_en")
-      .eq("operador_id", userId);
-
-    for (const mg of misGrupos ?? []) {
-      const desde = mg.ultimo_leido_en ?? mg.unido_en;
-      const corte =
-        mg.vaciado_en && Date.parse(mg.vaciado_en) > Date.parse(desde)
-          ? mg.vaciado_en
-          : desde;
+    if (convIds.length > 0) {
       const { count } = await supabase
-        .from("mensajes_grupo")
+        .from("mensajes_directos")
         .select("id", { count: "exact", head: true })
-        .eq("grupo_id", mg.grupo_id)
+        .in("conversacion_id", convIds)
         .neq("remitente_id", userId)
-        .gt("creado_en", corte);
+        .lt("estado", 3);
       total += count ?? 0;
     }
-  } catch {
-    // Si aun no existe la tabla de grupos, mantener solo conteo de directos
-  }
 
-  notificarCambioNoLeidos(total);
-  return total;
+    try {
+      const { data: misGrupos, error: misGruposErr } = await supabase
+        .from("miembros_grupo_mensajeria")
+        .select("grupo_id, ultimo_leido_en, unido_en, vaciado_en")
+        .eq("operador_id", userId);
+
+      if (!misGruposErr) {
+        sincronizarGruposConocidos(
+          userId,
+          (misGrupos ?? []).map((mg) => mg.grupo_id)
+        );
+      }
+
+      if (misGrupos && misGrupos.length > 0) {
+        const groupCounts = await Promise.all(
+          misGrupos.map(async (mg) => {
+            const desde = mg.ultimo_leido_en ?? mg.unido_en;
+            const corte =
+              mg.vaciado_en && Date.parse(mg.vaciado_en) > Date.parse(desde)
+                ? mg.vaciado_en
+                : desde;
+            const { count } = await supabase
+              .from("mensajes_grupo")
+              .select("id", { count: "exact", head: true })
+              .eq("grupo_id", mg.grupo_id)
+              .neq("remitente_id", userId)
+              .gt("creado_en", corte);
+            return count ?? 0;
+          })
+        );
+        for (const c of groupCounts) {
+          total += c;
+        }
+      }
+    } catch {
+      // Si aun no existe la tabla de grupos, mantener solo conteo de directos
+    }
+
+    notificarCambioNoLeidos(total);
+    return total;
+  })();
+
+  conteoEnVueloPorOperador.set(userId, tarea);
+  try {
+    return await tarea;
+  } finally {
+    if (conteoEnVueloPorOperador.get(userId) === tarea) {
+      conteoEnVueloPorOperador.delete(userId);
+    }
+  }
 }
 
 export interface EventoTypingBroadcast {
@@ -1788,6 +1898,7 @@ export interface EventoTypingBroadcast {
 export interface EventoSyncBroadcast {
   conversacionId: string;
   userId: string;
+  targetUserIds?: string[];
 }
 
 export interface SuscripcionMensajeriaHandlers {
@@ -1806,7 +1917,7 @@ export interface SuscripcionMensajeriaHandlers {
 export interface ControladorSuscripcionMensajeria {
   canal: RealtimeChannel;
   enviarTyping: (conversacionId: string, typing: boolean) => Promise<void>;
-  enviarSync: (conversacionId: string) => Promise<void>;
+  enviarSync: (conversacionId: string, targetUserIds?: string[]) => Promise<void>;
   cerrar: () => void;
 }
 
@@ -1814,6 +1925,20 @@ export function suscribirMensajeriaRealtime(
   handlers: SuscripcionMensajeriaHandlers
 ): ControladorSuscripcionMensajeria {
   const sufijo = Math.random().toString(36).slice(2, 8);
+  const handleConversacionPayload = (
+    eventType: "INSERT" | "UPDATE",
+    row: ConversacionDirectaRow | undefined
+  ) => {
+    if (!row) return;
+    if (row.operador_menor !== handlers.userId && row.operador_mayor !== handlers.userId) {
+      return;
+    }
+    if (row.id) {
+      registrarConversacionConocida(handlers.userId, row.id);
+    }
+    handlers.onConversacionCambiada?.(eventType, row);
+  };
+
   const canal = supabase
     .channel(`miplus-mensajeria-db-${handlers.userId}-${sufijo}`)
     .on(
@@ -1824,9 +1949,15 @@ export function suscribirMensajeriaRealtime(
         table: "mensajes_directos",
       },
       (payload) => {
-        if (payload.new) {
-          handlers.onMensajeInsertado?.(payload.new as MensajeDirectoRow);
+        const fila = payload.new as MensajeDirectoRow | undefined;
+        if (!fila) return;
+        if (
+          fila.conversacion_id &&
+          !esConversacionRelevanteParaOperador(handlers.userId, fila.conversacion_id)
+        ) {
+          return;
         }
+        handlers.onMensajeInsertado?.(fila);
       }
     )
     .on(
@@ -1837,9 +1968,15 @@ export function suscribirMensajeriaRealtime(
         table: "mensajes_directos",
       },
       (payload) => {
-        if (payload.new) {
-          handlers.onMensajeActualizado?.(payload.new as MensajeDirectoRow);
+        const fila = payload.new as MensajeDirectoRow | undefined;
+        if (!fila) return;
+        if (
+          fila.conversacion_id &&
+          !esConversacionRelevanteParaOperador(handlers.userId, fila.conversacion_id)
+        ) {
+          return;
         }
+        handlers.onMensajeActualizado?.(fila);
       }
     )
     .on(
@@ -1859,27 +1996,64 @@ export function suscribirMensajeriaRealtime(
     .on(
       "postgres_changes",
       {
-        event: "*",
+        event: "INSERT",
+        schema: "public",
+        table: "conversaciones_directas",
+        filter: `operador_menor=eq.${handlers.userId}`,
+      },
+      (payload) => {
+        handleConversacionPayload("INSERT", payload.new as ConversacionDirectaRow | undefined);
+      }
+    )
+    .on(
+      "postgres_changes",
+      {
+        event: "INSERT",
+        schema: "public",
+        table: "conversaciones_directas",
+        filter: `operador_mayor=eq.${handlers.userId}`,
+      },
+      (payload) => {
+        handleConversacionPayload("INSERT", payload.new as ConversacionDirectaRow | undefined);
+      }
+    )
+    .on(
+      "postgres_changes",
+      {
+        event: "UPDATE",
+        schema: "public",
+        table: "conversaciones_directas",
+        filter: `operador_menor=eq.${handlers.userId}`,
+      },
+      (payload) => {
+        handleConversacionPayload("UPDATE", payload.new as ConversacionDirectaRow | undefined);
+      }
+    )
+    .on(
+      "postgres_changes",
+      {
+        event: "UPDATE",
+        schema: "public",
+        table: "conversaciones_directas",
+        filter: `operador_mayor=eq.${handlers.userId}`,
+      },
+      (payload) => {
+        handleConversacionPayload("UPDATE", payload.new as ConversacionDirectaRow | undefined);
+      }
+    )
+    .on(
+      "postgres_changes",
+      {
+        event: "DELETE",
         schema: "public",
         table: "conversaciones_directas",
       },
       (payload) => {
-        const row = (payload.eventType === "DELETE"
-          ? payload.old
-          : payload.new) as ConversacionDirectaRow | undefined;
-        if (!row) return;
-        if (
-          row.operador_menor &&
-          row.operador_mayor &&
-          row.operador_menor !== handlers.userId &&
-          row.operador_mayor !== handlers.userId
-        ) {
-          return;
-        }
-        handlers.onConversacionCambiada?.(
-          payload.eventType as "INSERT" | "UPDATE" | "DELETE",
-          row
-        );
+        const row = payload.old as ConversacionDirectaRow | undefined;
+        if (!row?.id) return;
+        if (!esConversacionRelevanteParaOperador(handlers.userId, row.id)) return;
+        conversacionesConocidasPorOperador.get(handlers.userId)?.delete(row.id);
+        handlers.onConversacionCambiada?.("DELETE", row);
       }
     )
     .subscribe();
@@ -1917,7 +2091,7 @@ export function suscribirMensajeriaRealtime(
         // Ignorar errores transitorios de broadcast
       }
     },
-    enviarSync: async (conversacionId: string) => {
+    enviarSync: async (conversacionId: string, targetUserIds?: string[]) => {
       try {
         await canalTyping.send({
           type: "broadcast",
@@ -1925,6 +2099,7 @@ export function suscribirMensajeriaRealtime(
           payload: {
             conversacionId,
             userId: handlers.userId,
+            ...(targetUserIds && targetUserIds.length > 0 ? { targetUserIds } : {}),
           } satisfies EventoSyncBroadcast,
         });
       } catch {

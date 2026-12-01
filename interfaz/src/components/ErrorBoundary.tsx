@@ -13,6 +13,36 @@ interface State {
     error: Error | null;
 }
 
+const CHUNK_RELOAD_KEY = 'miplus_chunk_reloaded_at';
+const CHUNK_RELOAD_COOLDOWN_MS = 60_000;
+
+function isChunkLoadError(error: Error | null): boolean {
+    if (!error) return false;
+    if (error.name === 'ChunkLoadError') return true;
+    const message = (error.message || '').toLowerCase();
+    return (
+        message.includes('failed to fetch dynamically imported module') ||
+        message.includes('error loading dynamically imported module') ||
+        message.includes('importing a module script failed') ||
+        message.includes('unable to preload css') ||
+        message.includes('expected a javascript') ||
+        message.includes('failed to load module script') ||
+        message.includes('strict mime type checking') ||
+        message.includes('loading chunk') ||
+        message.includes('loading css chunk')
+    );
+}
+
+function reloadWithCacheBust(): void {
+    try {
+        const u = new URL(window.location.href);
+        u.searchParams.set('reload', String(Date.now()));
+        window.location.replace(u.toString());
+    } catch {
+        window.location.reload();
+    }
+}
+
 export class ErrorBoundary extends Component<Props, State> {
     public state: State = {
         hasError: false,
@@ -20,31 +50,30 @@ export class ErrorBoundary extends Component<Props, State> {
     };
 
     public static getDerivedStateFromError(error: Error): State {
-        // ponytail: reload on dynamic chunk load errors to auto-update active clients
-        const isChunkError =
-            error.name === 'ChunkLoadError' ||
-            error.message?.includes('Failed to fetch dynamically imported module') ||
-            error.message?.includes('error loading dynamically imported module') ||
-            error.message?.includes('Importing a module script failed');
-
-        if (isChunkError) {
-            const hasReloaded = sessionStorage.getItem('chunk_error_reloaded');
-            const now = Date.now();
-            if (!hasReloaded || now - parseInt(hasReloaded, 10) > 10000) {
-                sessionStorage.setItem('chunk_error_reloaded', now.toString());
-                window.location.reload();
-            }
-        }
         return { hasError: true, error };
     }
 
     public componentDidCatch(error: Error, errorInfo: ErrorInfo) {
         console.error('Error capturado por ErrorBoundary:', error, errorInfo);
+
+        if (isChunkLoadError(error)) {
+            try {
+                const lastReloadRaw = sessionStorage.getItem(CHUNK_RELOAD_KEY);
+                const lastReload = lastReloadRaw ? Number(lastReloadRaw) : 0;
+                const now = Date.now();
+                if (!lastReload || Number.isNaN(lastReload) || now - lastReload > CHUNK_RELOAD_COOLDOWN_MS) {
+                    sessionStorage.setItem(CHUNK_RELOAD_KEY, String(now));
+                    reloadWithCacheBust();
+                }
+            } catch {
+                // Evitar bucle infinito si sessionStorage no está disponible
+            }
+        }
     }
 
     private handleReset = () => {
         this.setState({ hasError: false, error: null });
-        window.location.reload();
+        reloadWithCacheBust();
     };
 
     public render() {

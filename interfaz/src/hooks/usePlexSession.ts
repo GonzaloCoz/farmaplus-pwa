@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import {
     checkPlexSession,
     getPlexBranchOperators,
@@ -23,22 +23,43 @@ export function usePlexSession(branchName: string) {
 
     const isTauri = isTauriEnvironment();
 
+    const isCheckingRef = useRef(false);
+
     // 1. Polling de detección de proceso Plex 25 en la máquina
     const check = useCallback(async () => {
-        if (!isTauri) return;
+        if (!isTauri || isCheckingRef.current) return;
+        isCheckingRef.current = true;
         try {
             const currentSession = await checkPlexSession();
             setSession(currentSession);
         } catch (err) {
             console.error('Error in checkPlexSession polling:', err);
+        } finally {
+            isCheckingRef.current = false;
         }
     }, [isTauri]);
 
     useEffect(() => {
         if (!isTauri) return;
-        check();
-        const interval = setInterval(check, 3000);
-        return () => clearInterval(interval);
+
+        const runIfVisible = () => {
+            if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+            void check();
+        };
+
+        runIfVisible();
+        const interval = setInterval(runIfVisible, 3000);
+        const handleVisibilityChange = () => {
+            if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
+                void check();
+            }
+        };
+        document.addEventListener('visibilitychange', handleVisibilityChange);
+
+        return () => {
+            clearInterval(interval);
+            document.removeEventListener('visibilitychange', handleVisibilityChange);
+        };
     }, [check, isTauri]);
 
     // 2. Cargar operadores autorizados de la sucursal desde MySQL

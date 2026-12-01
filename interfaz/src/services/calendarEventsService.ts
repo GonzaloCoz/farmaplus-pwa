@@ -248,8 +248,33 @@ async function writeFallbackRemoteEvents(events: CalendarEventItem[]): Promise<v
   }
 }
 
+const REALTIME_DEBOUNCE_MS = 1500;
+const LOCAL_ECHO_WINDOW_MS = 3000;
+
 let sharedChannel: ReturnType<typeof supabase.channel> | null = null;
 const listeners = new Set<() => void>();
+let notifyDebounceTimer: ReturnType<typeof setTimeout> | null = null;
+const recentLocalMutations = new Map<string, number>();
+let listInFlight: Promise<CalendarEventItem[]> | null = null;
+
+function pruneRecentLocalMutations(now: number) {
+  for (const [key, ts] of recentLocalMutations.entries()) {
+    if (now - ts > LOCAL_ECHO_WINDOW_MS) {
+      recentLocalMutations.delete(key);
+    }
+  }
+}
+
+function scheduleRemoteNotify() {
+  if (listeners.size === 0) return;
+  if (notifyDebounceTimer) {
+    clearTimeout(notifyDebounceTimer);
+  }
+  notifyDebounceTimer = setTimeout(() => {
+    notifyDebounceTimer = null;
+    notifyLocalListeners();
+  }, REALTIME_DEBOUNCE_MS);
+}
 
 function ensureRealtimeChannel() {
   if (sharedChannel) return sharedChannel;
@@ -258,13 +283,22 @@ function ensureRealtimeChannel() {
       config: { broadcast: { self: false } },
     })
     .on("broadcast", { event: "calendar_events_changed" }, () => {
-      listeners.forEach((fn) => fn());
+      scheduleRemoteNotify();
     })
     .on(
       "postgres_changes",
       { event: "*", schema: "public", table: "calendar_events" },
-      () => {
-        listeners.forEach((fn) => fn());
+      (payload) => {
+        const now = Date.now();
+        pruneRecentLocalMutations(now);
+        const rowId =
+          (payload.new as { id?: string } | null)?.id ??
+          (payload.old as { id?: string } | null)?.id;
+        if (rowId && recentLocalMutations.has(rowId)) {
+          recentLocalMutations.delete(rowId);
+          return;
+        }
+        scheduleRemoteNotify();
       }
     )
     .subscribe();
@@ -272,17 +306,26 @@ function ensureRealtimeChannel() {
 }
 
 function notifyLocalListeners() {
+  if (notifyDebounceTimer) {
+    clearTimeout(notifyDebounceTimer);
+    notifyDebounceTimer = null;
+  }
   listeners.forEach((fn) => fn());
 }
 
-async function broadcastChange() {
+async function broadcastChange(eventId?: string) {
+  if (eventId) {
+    const now = Date.now();
+    pruneRecentLocalMutations(now);
+    recentLocalMutations.set(eventId, now);
+  }
   notifyLocalListeners();
+  if (!sharedChannel) return;
   try {
-    const ch = ensureRealtimeChannel();
-    await ch.send({
+    await sharedChannel.send({
       type: "broadcast",
       event: "calendar_events_changed",
-      payload: { at: Date.now() },
+      payload: { at: Date.now(), eventId },
     });
   } catch {
     // ignore broadcast transient issues
@@ -309,8 +352,9 @@ async function cleanupEventNotifications(eventId: string): Promise<void> {
 
     if (matching && matching.length > 0) {
       const ids = matching.map((row) => row.id);
-      await supabase.from("notifications").delete().in("id", ids);
-      // Fallback por si la política DELETE aún no fue ejecutada en Supabase Studio
+      const { error: deleteErr } = await supabase.from("notifications").delete().in("id", ids);
+      if (!deleteErr) return;
+      // Fallback solo si la política DELETE falló
       await Promise.all(
         matching.map((row) => {
           const prevMeta =
@@ -392,22 +436,35 @@ export const calendarEventsService = {
   },
 
   async list(): Promise<CalendarEventItem[]> {
-    const { data, error } = await supabase
-      .from("calendar_events")
-      .select("*")
-      .order("event_date", { ascending: true })
-      .order("start_time", { ascending: true });
+    if (listInFlight) return listInFlight;
 
-    if (error) {
-      if (isMissingTableError(error)) {
-        return readFallbackRemoteEvents();
+    const req = (async () => {
+      const { data, error } = await supabase
+        .from("calendar_events")
+        .select("*")
+        .order("event_date", { ascending: true })
+        .order("start_time", { ascending: true });
+
+      if (error) {
+        if (isMissingTableError(error)) {
+          return readFallbackRemoteEvents();
+        }
+        throw error;
       }
-      throw error;
-    }
 
-    const mapped = sortCalendarEvents((data ?? []).map(mapDbRow));
-    writeLocalCache(mapped);
-    return mapped;
+      const mapped = sortCalendarEvents((data ?? []).map(mapDbRow));
+      writeLocalCache(mapped);
+      return mapped;
+    })();
+
+    listInFlight = req;
+    try {
+      return await req;
+    } finally {
+      if (listInFlight === req) {
+        listInFlight = null;
+      }
+    }
   },
 
   async create(
@@ -453,7 +510,7 @@ export const calendarEventsService = {
     }
 
     await Promise.all([
-      broadcastChange(),
+      broadcastChange(created.id),
       dispatchEventNotifications(created, {
         admin: input.targets.admin.notify,
         zonal: input.targets.zonal.notify,
@@ -518,7 +575,7 @@ export const calendarEventsService = {
     };
 
     await Promise.all([
-      broadcastChange(),
+      broadcastChange(updated.id),
       dispatchEventNotifications(updated, newlyNotified),
     ]);
 
@@ -539,7 +596,7 @@ export const calendarEventsService = {
       writeLocalCache(readLocalCache().filter((e) => e.id !== id));
     }
 
-    await Promise.all([cleanupEventNotifications(id), broadcastChange()]);
+    await Promise.all([cleanupEventNotifications(id), broadcastChange(id)]);
   },
 
   subscribe(onChange: () => void): () => void {
@@ -547,9 +604,15 @@ export const calendarEventsService = {
     listeners.add(onChange);
     return () => {
       listeners.delete(onChange);
-      if (listeners.size === 0 && sharedChannel) {
-        supabase.removeChannel(sharedChannel);
-        sharedChannel = null;
+      if (listeners.size === 0) {
+        if (notifyDebounceTimer) {
+          clearTimeout(notifyDebounceTimer);
+          notifyDebounceTimer = null;
+        }
+        if (sharedChannel) {
+          supabase.removeChannel(sharedChannel);
+          sharedChannel = null;
+        }
       }
     };
   },

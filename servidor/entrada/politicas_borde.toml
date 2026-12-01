@@ -5,7 +5,7 @@ direccion_escucha = "0.0.0.0:443"
 tls_minimo = "1.3"
 proveedor_tls = "aws-lc-rs"
 rechazo_invalido_ms = 1
-maximo_cuerpo_kb = 512
+maximo_cuerpo_kb = 1024
 
 [celulas]
 cantidad_celulas = 77
@@ -16,7 +16,14 @@ recarga_por_segundo = 25
 [corte_de_carga]
 umbral_latencia_pg_p95_ms = 150
 ventana_evaluacion_segundos = 10
-rutas_sacrificables = []
+rutas_sacrificables = [
+    "/rpc/get_interfarmacias_status_summary",
+    "/rpc/get_branch_current_month_metrics",
+    "/rpc/get_branch_monitor_summary",
+    "/rpc/get_session_summary",
+    "/notifications",
+    "/audit_logs",
+]
 rutas_prioritarias = ["/rpc/registrar_asiento_mayor_remoto", "/rpc/registrar_pase_vencimiento_remoto"]
 estado_http_rechazo = 503
 

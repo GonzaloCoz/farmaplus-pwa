@@ -11,8 +11,7 @@
         "preview": "vite preview",
         "tauri": "tauri",
         "tauri:dev": "tauri dev",
-        "tauri:build": "tauri build",
-        "package:zip": "powershell -ExecutionPolicy Bypass -File ./scripts/package_miplus_zip.ps1"
+        "tauri:build": "tauri build"
     },
     "dependencies": {
         "@base-ui/react": "^1.9.0",

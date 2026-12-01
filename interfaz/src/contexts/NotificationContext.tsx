@@ -1,11 +1,12 @@
 
-import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { supabase } from "@/integrations/supabase/client";
-import type { Json } from "@/integrations/supabase/types";
 import { useUser } from './UserContext';
 import { Notification, notificationService } from '@/services/notifications.service';
 import { calendarEventsService } from '@/services/calendarEventsService';
 import { notify } from '@/lib/notifications';
+
+const NOTIFICATION_COLUMNS = 'id, created_at, user_id, type, category, title, message, is_read, metadata';
 
 function getCalendarEventId(n: Notification): string | null {
     if (n.category !== 'CALENDARIO' || !n.metadata || typeof n.metadata !== 'object') {
@@ -20,26 +21,26 @@ function isDeletedEventNotification(n: Notification): boolean {
     return Boolean((n.metadata as Record<string, unknown>).event_deleted);
 }
 
+async function fetchExistingCalendarEventIds(eventIds: string[]): Promise<Set<string>> {
+    if (eventIds.length === 0) return new Set();
+    const { data, error } = await supabase
+        .from('calendar_events')
+        .select('id')
+        .in('id', eventIds);
+
+    if (!error && data) {
+        return new Set(data.map((ev) => ev.id));
+    }
+
+    const activeEvents = await calendarEventsService.list();
+    return new Set(activeEvents.map((ev) => ev.id));
+}
+
 async function purgeOrphanNotificationRows(orphans: Notification[]): Promise<void> {
     if (orphans.length === 0) return;
     const ids = orphans.map((n) => n.id);
     try {
         await supabase.from('notifications').delete().in('id', ids);
-        await Promise.all(
-            orphans.map((n) => {
-                const prevMeta =
-                    n.metadata && typeof n.metadata === 'object' && !Array.isArray(n.metadata)
-                        ? (n.metadata as Record<string, unknown>)
-                        : {};
-                return supabase
-                    .from('notifications')
-                    .update({
-                        is_read: true,
-                        metadata: { ...prevMeta, event_deleted: true } as Json,
-                    })
-                    .eq('id', n.id);
-            })
-        );
     } catch {
         // ignore cleanup warnings
     }
@@ -58,17 +59,30 @@ const NotificationContext = createContext<NotificationContextType | undefined>(u
 
 export function NotificationProvider({ children }: { children: React.ReactNode }) {
     const { user } = useUser();
+    const userId = user?.id;
     const [notifications, setNotifications] = useState<Notification[]>([]);
     const [loading, setLoading] = useState(true);
+    const notificationsRef = useRef<Notification[]>(notifications);
+    notificationsRef.current = notifications;
+
+    const hasCalendarNotifications = useMemo(
+        () => notifications.some((n) => !isDeletedEventNotification(n) && getCalendarEventId(n) !== null),
+        [notifications]
+    );
 
     const reconcileCalendarNotifications = useCallback(async (items: Notification[]) => {
         const visible = items.filter((n) => !isDeletedEventNotification(n));
-        const hasCalendarItems = visible.some((n) => getCalendarEventId(n) !== null);
-        if (!hasCalendarItems) return visible;
+        const eventIds = Array.from(
+            new Set(
+                visible
+                    .map(getCalendarEventId)
+                    .filter((eventId): eventId is string => eventId !== null)
+            )
+        );
+        if (eventIds.length === 0) return visible;
 
         try {
-            const activeEvents = await calendarEventsService.list();
-            const activeIds = new Set(activeEvents.map((ev) => ev.id));
+            const activeIds = await fetchExistingCalendarEventIds(eventIds);
             const orphans: Notification[] = [];
             const valid = visible.filter((n) => {
                 const eventId = getCalendarEventId(n);
@@ -86,9 +100,9 @@ export function NotificationProvider({ children }: { children: React.ReactNode }
         }
     }, []);
 
-    // Load initial notifications
+    // Load initial notifications & subscribe to user's own notifications channel
     useEffect(() => {
-        if (!user?.id) {
+        if (!userId) {
             setNotifications([]);
             setLoading(false);
             return;
@@ -100,8 +114,8 @@ export function NotificationProvider({ children }: { children: React.ReactNode }
             setLoading(true);
             const { data, error } = await supabase
                 .from('notifications')
-                .select('*')
-                .eq('user_id', user.id)
+                .select(NOTIFICATION_COLUMNS)
+                .eq('user_id', userId)
                 .order('created_at', { ascending: false })
                 .limit(50); // Last 50 notifications
 
@@ -120,46 +134,22 @@ export function NotificationProvider({ children }: { children: React.ReactNode }
 
         void loadNotifications();
 
-        const unsubscribeCalendar = calendarEventsService.subscribe(async () => {
-            try {
-                const activeEvents = await calendarEventsService.list();
-                if (cancelled) return;
-                const activeIds = new Set(activeEvents.map((ev) => ev.id));
-                setNotifications((prev) => {
-                    const orphans: Notification[] = [];
-                    const next = prev.filter((n) => {
-                        if (isDeletedEventNotification(n)) return false;
-                        const eventId = getCalendarEventId(n);
-                        if (!eventId || activeIds.has(eventId)) return true;
-                        orphans.push(n);
-                        return false;
-                    });
-                    if (orphans.length > 0) {
-                        void purgeOrphanNotificationRows(orphans);
-                    }
-                    return next;
-                });
-            } catch {
-                // ignore transient network errors
-            }
-        });
-
-        // Subscribe to realtime changes
+        // Subscribe to realtime changes scoped per user
         const channel = supabase
-            .channel('notifications-changes')
+            .channel(`notifications-changes-${userId}`)
             .on(
                 'postgres_changes',
                 {
-                    event: '*', // INSERT, UPDATE
+                    event: '*', // INSERT, UPDATE, DELETE
                     schema: 'public',
                     table: 'notifications',
-                    filter: `user_id=eq.${user.id}`
+                    filter: `user_id=eq.${userId}`
                 },
                 (payload) => {
                     if (payload.eventType === 'INSERT') {
                         const newNotif = payload.new as Notification;
                         if (isDeletedEventNotification(newNotif)) return;
-                        setNotifications(prev => [newNotif, ...prev]);
+                        setNotifications(prev => prev.some(n => n.id === newNotif.id) ? prev : [newNotif, ...prev]);
                         // Show custom notification toast
                         const notifType = newNotif.type || 'info';
                         const notifyFn = notifType === 'error' ? notify.error
@@ -184,10 +174,55 @@ export function NotificationProvider({ children }: { children: React.ReactNode }
 
         return () => {
             cancelled = true;
-            unsubscribeCalendar();
             supabase.removeChannel(channel);
         };
-    }, [user, reconcileCalendarNotifications]);
+    }, [userId, reconcileCalendarNotifications]);
+
+    // Solo suscribir cambios de calendar_events si existen notificaciones CALENDARIO activas
+    useEffect(() => {
+        if (!userId || !hasCalendarNotifications) return;
+
+        let cancelled = false;
+
+        const unsubscribeCalendar = calendarEventsService.subscribe(async () => {
+            if (cancelled) return;
+            const currentEventIds = Array.from(
+                new Set(
+                    notificationsRef.current
+                        .filter((n) => !isDeletedEventNotification(n))
+                        .map(getCalendarEventId)
+                        .filter((eventId): eventId is string => eventId !== null)
+                )
+            );
+            if (currentEventIds.length === 0) return;
+
+            try {
+                const activeIds = await fetchExistingCalendarEventIds(currentEventIds);
+                if (cancelled) return;
+                setNotifications((prev) => {
+                    const orphans: Notification[] = [];
+                    const next = prev.filter((n) => {
+                        if (isDeletedEventNotification(n)) return false;
+                        const eventId = getCalendarEventId(n);
+                        if (!eventId || activeIds.has(eventId)) return true;
+                        orphans.push(n);
+                        return false;
+                    });
+                    if (orphans.length > 0) {
+                        void purgeOrphanNotificationRows(orphans);
+                    }
+                    return next;
+                });
+            } catch {
+                // ignore transient network errors
+            }
+        });
+
+        return () => {
+            cancelled = true;
+            unsubscribeCalendar();
+        };
+    }, [userId, hasCalendarNotifications]);
 
     const unreadCount = notifications.filter(n => !n.is_read).length;
 

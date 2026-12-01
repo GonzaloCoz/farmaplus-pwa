@@ -162,7 +162,6 @@ export const StockRecountServer: React.FC<StockRecountServerProps> = ({ file, on
 
       setSessionId(sessionData.id);
       setStatus('wait_lobby');
-      subscribeToAssignments(sessionData.id);
 
     } catch (e) {
       console.error(e);
@@ -188,6 +187,14 @@ export const StockRecountServer: React.FC<StockRecountServerProps> = ({ file, on
          supabase.removeChannel(channel);
       };
   };
+
+  useEffect(() => {
+    if (!sessionId || sessionId.startsWith('mock')) return;
+    const unsubscribe = subscribeToAssignments(sessionId);
+    return () => {
+      unsubscribe();
+    };
+  }, [sessionId]);
 
   const handleStartRecount = async () => {
       if (connectedDevices.length === 0) {
@@ -236,29 +243,52 @@ export const StockRecountServer: React.FC<StockRecountServerProps> = ({ file, on
   useEffect(() => {
     if (status !== 'counting' || !sessionId) return;
 
+    let disposed = false;
+    let isFetching = false;
+
     const fetchItems = async () => {
-      const { data, error } = await (supabase as any)
-        .from('stock_recount_items')
-        .select('*')
-        .eq('session_id', sessionId);
-      
-      if (!error && data) {
-        setRecountItems(data.map((d: any) => ({
-          ...d,
-          ean: d.ean,
-          name: d.product_name,
-          systemStock: Number(d.system_qty),
-          initialQty: Number(d.initial_qty),
-          cost: Number(d.cost),
-          counted_qty: Number(d.counted_qty || 0)
-        })));
-        setTotalCounted(data.filter((i: any) => i.status === 'counted').length);
+      if (disposed || isFetching) return;
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      isFetching = true;
+      try {
+        const { data, error } = await (supabase as any)
+          .from('stock_recount_items')
+          .select('id, session_id, assignment_id, ean, product_name, lab, system_qty, cost, initial_qty, counted_qty, status')
+          .eq('session_id', sessionId);
+        
+        if (!disposed && !error && data) {
+          setRecountItems(data.map((d: any) => ({
+            ...d,
+            ean: d.ean,
+            name: d.product_name,
+            systemStock: Number(d.system_qty),
+            initialQty: Number(d.initial_qty),
+            cost: Number(d.cost),
+            counted_qty: Number(d.counted_qty || 0)
+          })));
+          setTotalCounted(data.filter((i: any) => i.status === 'counted').length);
+        }
+      } finally {
+        isFetching = false;
       }
     };
 
-    fetchItems();
-    const interval = setInterval(fetchItems, 3000);
-    return () => clearInterval(interval);
+    const handleVisibilityChange = () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
+        void fetchItems();
+      }
+    };
+
+    void fetchItems();
+    const interval = setInterval(() => {
+      void fetchItems();
+    }, 3000);
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    return () => {
+      disposed = true;
+      clearInterval(interval);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+    };
   }, [status, sessionId]);
 
   const filteredItems = useMemo(() => {

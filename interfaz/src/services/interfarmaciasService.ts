@@ -175,7 +175,7 @@ async function syncPlexRowsToSupabase(
 ): Promise<{ synced: boolean; error?: string }> {
   try {
     const ENVIO_CHUNK = 250;
-    const LINEA_CHUNK = 800;
+    const LINEA_CHUNK = 250;
 
     if (enviosPayload.length === 0) {
       const { error } = await (supabase as any).rpc("sincronizar_interfarmacias_lote", {
@@ -635,9 +635,21 @@ export interface InterfarmaciasStatusSummary {
   error?: string;
 }
 
+function isMissingRpcError(err: { code?: string; message?: string } | null | undefined): boolean {
+  if (!err) return false;
+  const code = String(err.code || "").toUpperCase();
+  if (code === "PGRST202" || code === "42883") return true;
+  const msg = String(err.message || "").toLowerCase();
+  return (
+    msg.includes("get_interfarmacias_status_summary") &&
+    (msg.includes("could not find") || msg.includes("does not exist"))
+  );
+}
+
 /**
  * Resumen liviano de estados de Interfarmacias del mes en curso para el widget del Dashboard.
- * Filtra por sucursal (origen o destino) salvo Casa Central / sin sucursal.
+ * Usa RPC SQL agregado (`get_interfarmacias_status_summary`) y mantiene fallback paginado
+ * si la función todavía no está desplegada en la base de datos.
  */
 export async function fetchInterfarmaciasStatusSummary(
   branchName?: string | null
@@ -652,9 +664,36 @@ export async function fetchInterfarmaciasStatusSummary(
   };
 
   const { prevMonthIso } = getEffectiveSyncStartDate();
-
   const normTarget = normalizeBranchKey(branchName || "");
   const filterByBranch = Boolean(normTarget && normTarget !== "CASA CENTRAL");
+
+  // 1. Camino optimizado vía RPC SQL agregado (6 filas en lugar de paginar hasta 10.000 cabeceras)
+  const { data: rpcData, error: rpcError } = await (supabase as any).rpc(
+    "get_interfarmacias_status_summary",
+    {
+      p_desde: prevMonthIso,
+      p_sucursal: filterByBranch ? branchName!.trim() : null,
+    }
+  );
+
+  if (!rpcError && Array.isArray(rpcData)) {
+    let total = 0;
+    for (const row of rpcData as Array<{ estado?: string | null; total?: number | string | null }>) {
+      const estado = row?.estado as EstadoInterfarmacia | undefined;
+      if (estado && estado in counts) {
+        const amount = Number(row.total) || 0;
+        counts[estado] += amount;
+        total += amount;
+      }
+    }
+    return { counts, total };
+  }
+
+  if (rpcError && !isMissingRpcError(rpcError)) {
+    return { counts, total: 0, error: rpcError.message };
+  }
+
+  // 2. Fallback seguro al método paginado existente si el RPC todavía no existe en la base
 
   // Consulta liviana directa a cabeceras (mes pasado + mes actual + abiertos/en transito)
   const PAGE = 1000;

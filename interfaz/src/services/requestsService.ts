@@ -26,6 +26,42 @@ const LOCAL_STORAGE_KEY = "farmaplus_solicitudes_v1";
 // Solicitudes iniciales vacías
 const INITIAL_DEMO_REQUESTS: RequestItem[] = [];
 
+const ROMAN_NUMERALS = new Set(["I", "II", "III", "IV", "V", "VI", "VII", "VIII"]);
+const SMALL_BRANCH_WORDS = new Set(["DE", "DEL", "LA", "LAS", "LOS", "Y"]);
+
+function toTitleCaseBranch(value: string, lowerSmallWords: boolean): string {
+    return value
+        .trim()
+        .split(/\s+/)
+        .filter(Boolean)
+        .map((word, idx) => {
+            const upper = word.toUpperCase();
+            if (ROMAN_NUMERALS.has(upper)) return upper;
+            if (lowerSmallWords && idx > 0 && SMALL_BRANCH_WORDS.has(upper)) {
+                return upper.toLowerCase();
+            }
+            return upper.charAt(0) + upper.slice(1).toLowerCase();
+        })
+        .join(" ");
+}
+
+function buildBranchQueryVariants(trimmedBranch: string, normBranch: string): string[] {
+    const noAccents = trimmedBranch.normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+    return Array.from(new Set([
+        trimmedBranch,
+        normBranch,
+        trimmedBranch.toUpperCase(),
+        trimmedBranch.toLowerCase(),
+        toTitleCaseBranch(trimmedBranch, true),
+        toTitleCaseBranch(trimmedBranch, false),
+        noAccents,
+        noAccents.toUpperCase(),
+        noAccents.toLowerCase(),
+        toTitleCaseBranch(noAccents, true),
+        toTitleCaseBranch(noAccents, false),
+    ].filter(Boolean)));
+}
+
 export const requestsService = {
     /**
      * Obtener todas las solicitudes (o filtradas por sucursal)
@@ -189,14 +225,67 @@ export const requestsService = {
      * Obtener laboratorios con baja aprobada para una sucursal
      */
     getApprovedBajas: async (branchName?: string): Promise<{ targetName: string; category?: string; branchName?: string }[]> => {
-        const all = await requestsService.getRequests(branchName);
-        return all
-            .filter(r => (r.type === 'Baja de Laboratorio' || !r.type) && r.status === 'approved')
-            .map(r => ({
-                targetName: (r.targetName || '').trim().toUpperCase(),
+        const trimmedBranch = branchName?.trim();
+        const normBranch = trimmedBranch ? normalizeString(trimmedBranch) : null;
+
+        try {
+            let allData: Array<{ target_name?: string | null; category?: string | null; branch_name?: string | null }> = [];
+            let page = 0;
+            const limit = 1000;
+
+            const branchVariants = trimmedBranch && normBranch
+                ? buildBranchQueryVariants(trimmedBranch, normBranch)
+                : null;
+
+            while (true) {
+                let query = (supabase as any)
+                    .from('requests')
+                    .select('target_name, category, branch_name')
+                    .eq('status', 'approved')
+                    .eq('type', 'Baja de Laboratorio');
+
+                if (branchVariants) {
+                    query = branchVariants.length === 1
+                        ? query.eq('branch_name', branchVariants[0])
+                        : query.in('branch_name', branchVariants);
+                }
+
+                const { data, error } = await query.range(page * limit, (page + 1) * limit - 1);
+
+                if (error) {
+                    console.error('Error al obtener bajas aprobadas:', error);
+                    throw error;
+                }
+                if (!data || data.length === 0) break;
+                allData = allData.concat(data);
+                if (data.length < limit) break;
+                page++;
+            }
+
+            const filtered = normBranch
+                ? allData.filter(r => normalizeString(r.branch_name || '') === normBranch)
+                : allData;
+
+            return filtered.map(r => ({
+                targetName: (r.target_name || '').trim().toUpperCase(),
                 category: r.category ? r.category.trim().toUpperCase() : undefined,
-                branchName: r.branchName
+                branchName: r.branch_name || undefined
             }));
+        } catch (e) {
+            console.warn("No se pudieron consultar bajas aprobadas remotamente, usando almacenamiento local:", e);
+            const local = localStorage.getItem(LOCAL_STORAGE_KEY);
+            let items: RequestItem[] = local ? JSON.parse(local) : INITIAL_DEMO_REQUESTS;
+            if (normBranch) {
+                items = items.filter(r => normalizeString(r.branchName) === normBranch);
+            }
+            return items
+                .filter(r => (r.type === 'Baja de Laboratorio' || !r.type) && r.status === 'approved')
+                .map(r => ({
+                    targetName: (r.targetName || '').trim().toUpperCase(),
+                    category: r.category ? r.category.trim().toUpperCase() : undefined,
+                    branchName: r.branchName
+                }));
+        }
     },
 
     /**

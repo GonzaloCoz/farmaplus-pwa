@@ -475,7 +475,7 @@ export default function CyclicInventoryDetail() {
 
     useEffect(() => {
         return () => {
-            setIsSidebarCollapsed(false);
+            setIsSidebarCollapsed(true);
         };
     }, [setIsSidebarCollapsed]);
 

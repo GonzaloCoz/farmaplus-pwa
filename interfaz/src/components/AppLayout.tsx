@@ -1,4 +1,5 @@
 import { AppSidebar } from "@/components/AppSidebar";
+import { SidebarProvider } from "@/components/ui/sidebar";
 import { BottomNavBar } from "../BottomNavBar";
 import { TopAppBar } from "@/components/TopAppBar";
 import { Outlet, useLocation, useNavigate } from "react-router-dom";
@@ -30,7 +31,7 @@ import { useLayout } from "@/contexts/LayoutContext";
 
 export function AppLayout() {
   const { windows, activeWindowId } = useWindowManager();
-  const { isSidebarCollapsed } = useLayout();
+  const { isSidebarCollapsed, setIsSidebarCollapsed } = useLayout();
   const isTauri = typeof window !== 'undefined' && ('__TAURI_INTERNALS__' in window || '__TAURI__' in window);
   const [isDesktop, setIsDesktop] = useState<boolean>(() =>
     typeof window !== 'undefined' && typeof window.matchMedia === 'function'
@@ -171,53 +172,54 @@ export function AppLayout() {
           "flex-1 min-w-0 h-full w-full relative flex flex-col overflow-hidden bg-surface-1 shadow-2xl",
           isTauri ? "rounded-none border-0" : "rounded-none lg:rounded-[28px] border border-border/20"
         )}>
-          {/* Header inside outer container (solo uno montado según viewport) */}
-          {showDesktopHeader && (
-            <div className="block px-3.5 pt-2.5 pb-1" data-tauri-drag-region>
-              <DesktopHeader />
-            </div>
-          )}
-
-          {/* The Wrapper Box (Behind Sidebar and Content) */}
-          <Elevated
-            offset={1}
-            className="flex-1 min-w-0 lg:mx-3.5 lg:mb-3.5 lg:mt-0 lg:rounded-2xl border border-border/10 overflow-hidden flex p-0 gap-0 relative"
+          <SidebarProvider
+            open={!isSidebarCollapsed}
+            onOpenChange={(open) => setIsSidebarCollapsed(!open)}
+            peek="none"
+            mobileBreakpoint={1024}
+            width="15.5rem"
+            className="min-h-0 h-full flex-1 flex-col"
           >
-            <div className={cn(
-              "hidden lg:block transition-all duration-300 ease-in-out overflow-hidden shrink-0",
-              isSidebarCollapsed ? "w-0 opacity-0 pointer-events-none" : "w-[64px] opacity-100"
-            )}>
-              <AppSidebar />
-            </div>
+            {/* Header inside outer container (solo uno montado según viewport) */}
+            {showDesktopHeader && (
+              <div className="block px-3.5 pt-2.5 pb-1" data-tauri-drag-region>
+                <DesktopHeader />
+              </div>
+            )}
 
-            {/* Main-content - Top-most Floating Dashboard Box (Framed on Desktop, Full on Mobile) */}
+            {/* The Wrapper Box (Behind Sidebar and Content) */}
             <Elevated
               offset={1}
-              className={cn(
-                "flex-1 min-w-0 border border-black/[0.03] dark:border-white/[0.03] overflow-hidden flex flex-col z-10 transition-all duration-300",
-                isSidebarCollapsed ? "lg:m-1.5 lg:rounded-xl" : "lg:m-2.5 lg:rounded-xl"
-              )}
+              className="flex-1 min-w-0 lg:mx-3.5 lg:mb-3.5 lg:mt-0 lg:rounded-2xl border border-border/10 overflow-hidden flex p-0 gap-0 relative"
             >
-                <ScrollArea id="main-content" className="flex-1 min-w-0 w-full relative h-full">
-                  <ScrollAreaViewport 
-                    className="w-full min-w-0 relative lg:px-0 no-scrollbar overflow-x-hidden!" 
-                  >
-                    <div
-                      className="w-full min-w-0 h-full min-h-full flex flex-col overflow-y-auto overflow-x-hidden custom-scrollbar md:no-scrollbar"
-                      style={{ 
-                        paddingTop: 'calc(var(--total-header-height) * var(--is-mobile, 1))',
-                        paddingLeft: 'var(--safe-left)',
-                        paddingRight: 'var(--safe-right)' 
-                      }}
-                    >
-                      <Outlet />
-                    </div>
-                  </ScrollAreaViewport>
-                  <ScrollAreaScrollbar className="hidden lg:flex" />
-                </ScrollArea>
-              </Elevated>
+              <AppSidebar />
 
-            </Elevated>
+              {/* Main-content - Top-most Floating Dashboard Box (Framed on Desktop, Full on Mobile) */}
+              <Elevated
+                offset={1}
+                className="flex-1 min-w-0 border border-black/[0.03] dark:border-white/[0.03] overflow-hidden flex flex-col z-10 lg:my-2 lg:mr-2 lg:ml-0 lg:rounded-xl"
+              >
+                  <ScrollArea id="main-content" className="flex-1 min-w-0 w-full relative h-full">
+                    <ScrollAreaViewport 
+                      className="w-full min-w-0 relative lg:px-0 no-scrollbar overflow-x-hidden!" 
+                    >
+                      <div
+                        className="w-full min-w-0 h-full min-h-full flex flex-col overflow-y-auto overflow-x-hidden custom-scrollbar md:no-scrollbar"
+                        style={{ 
+                          paddingTop: 'calc(var(--total-header-height) * var(--is-mobile, 1))',
+                          paddingLeft: 'var(--safe-left)',
+                          paddingRight: 'var(--safe-right)' 
+                        }}
+                      >
+                        <Outlet />
+                      </div>
+                    </ScrollAreaViewport>
+                    <ScrollAreaScrollbar className="hidden lg:flex" />
+                  </ScrollArea>
+                </Elevated>
+
+              </Elevated>
+          </SidebarProvider>
 
             <div className="sticky bottom-0 z-10">
               <BottomNavBar />

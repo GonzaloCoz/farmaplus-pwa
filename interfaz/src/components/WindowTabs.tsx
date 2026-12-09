@@ -11,6 +11,7 @@ import {
     Trash01 as Trash,
 } from "@untitledui/icons";
 import { Button } from "@/components/ui/button";
+import { SidebarTrigger } from "@/components/ui/sidebar";
 import {
     DropdownMenu,
     DropdownTrigger,
@@ -33,8 +34,12 @@ export function WindowTabs({ onSearchClick }: WindowTabsProps) {
     return (
         <div className="flex items-center w-full h-full gap-1.5 px-2" data-tauri-drag-region>
 
-            {/* Back / Forward Group */}
+            {/* Sidebar Toggle + Back / Forward Group */}
             <div className="flex items-center gap-1 shrink-0">
+                <SidebarTrigger
+                    size="icon-sm"
+                    className={cn("h-[34px] w-[34px] rounded-lg shrink-0", surfaceClasses(3))}
+                />
                 <Button
                     variant="ghost"
                     size="icon-sm"

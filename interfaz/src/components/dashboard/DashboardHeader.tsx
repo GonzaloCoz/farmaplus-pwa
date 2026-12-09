@@ -1,7 +1,5 @@
 import { motion } from "motion/react";
-import { cn, normalizeString } from "@/lib/utils";
 import { useUser } from "@/contexts/UserContext";
-import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { OnlinePresenceBar } from "./OnlinePresenceBar";
 
 const itemVariants = {
@@ -17,33 +15,6 @@ export function DashboardHeader() {
         if (hour >= 6 && hour < 12) return "Buenos días";
         if (hour >= 12 && hour < 20) return "Buenas tardes";
         return "Buenas noches";
-    };
-
-    const getBranchAwards = (branchName?: string) => {
-        if (!branchName) return [];
-        const normalized = normalizeString(branchName);
-        const awards: { emoji: string; tooltip: string }[] = {
-            "DEVOTO III": [
-                { emoji: "🏆", tooltip: "Doble mérito: 1.º en finalizar y menor diferencia de stock. ¡Felicitaciones!" },
-            ],
-            "BOEDO": [
-                { emoji: "🥈", tooltip: "2.º Puesto en finalización. ¡Gracias por su excelente compromiso y trabajo!" },
-                { emoji: "🥉", tooltip: "3.º Puesto en menor diferencia de stock. ¡Gran precisión!" },
-            ],
-            "VILLA BALLESTER II": [
-                { emoji: "🥉", tooltip: "3.º Puesto en finalización. ¡Gracias por su excelente compromiso y trabajo!" },
-            ],
-            "BELGRANO VIII": [
-                { emoji: "🥈", tooltip: "2.º Puesto en menor diferencia de stock. ¡Gran precisión!" },
-            ],
-            "RECOLETA IV": [
-                { emoji: "🏅", tooltip: "4.º Puesto en menor diferencia de stock. ¡Excelente control de inventario!" },
-            ],
-            "PALERMO III": [
-                { emoji: "🏅", tooltip: "5.º Puesto en menor diferencia de stock. ¡Excelente control de inventario!" },
-            ],
-        }[normalized] || [];
-        return awards;
     };
 
     const showBranchName = user?.branchName &&
@@ -66,26 +37,7 @@ export function DashboardHeader() {
                             {user.branchName}
                         </span>
                     )}
-                    {(() => {
-                        const awards = showBranchName ? getBranchAwards(user?.branchName) : [];
-                        if (awards.length > 0) {
-                            return awards.map((award, idx) => (
-                                <Tooltip key={idx}>
-                                    <TooltipTrigger render={
-                                        <span className="ml-1 hidden lg:inline-block cursor-help select-none">
-                                            {award.emoji}
-                                        </span>
-                                    } />
-                                    <TooltipContent>
-                                        <p className="text-xs font-normal text-popover-foreground">
-                                            {award.tooltip}
-                                        </p>
-                                    </TooltipContent>
-                                </Tooltip>
-                            ));
-                        }
-                        return <span className="wave ml-2 select-none" aria-hidden="true">👋</span>;
-                    })()}
+                    <span className="wave ml-2 select-none" aria-hidden="true">👋</span>
                 </h1>
 
                 <OnlinePresenceBar />

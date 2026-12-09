@@ -34,6 +34,7 @@ import { useShape } from "@/lib/shape-context";
 import { typeClass, useSize } from "@/lib/size-context";
 import { cn } from "@/lib/utils";
 import { UndoToaster, showUndoToast } from "@/components/undo-toast";
+import { InterfarmaciaPreviewModal } from "@/components/InterfarmaciaPreviewModal";
 import { notify } from "@/lib/notifications";
 import { useUser } from "@/contexts/UserContext";
 import {
@@ -354,6 +355,8 @@ export default function Interfarmacias() {
   const RotateIcon = icons["rotate-ccw"];
   const sharp = useShape().variant === "sharp";
   const [skuCodeMode, setSkuCodeMode] = useState<"ean" | "idProducto">("ean");
+  const [skuPriceMode, setSkuPriceMode] = useState<"costoPPP" | "precioPvp">("costoPPP");
+  const [previewShipment, setPreviewShipment] = useState<InterfarmaciaRow | null>(null);
 
   const columns = useMemo<ColumnDef<InterfarmaciaRow>[]>(
     () => [
@@ -404,15 +407,42 @@ export default function Interfarmacias() {
       {
         accessorKey: "fechaEnvio",
         header: ({ column }) => <DataTableColumnHeader column={column} title="Fecha envío" />,
-        cell: ({ row }) =>
-          row.depth > 0 ? (
-            <span className="tabular-nums text-muted-foreground" title="Costo PPP">
-              {row.original.costoPPP !== undefined ? formatCostoPPP(row.original.costoPPP) : "—"}
+        cell: ({ row }) => {
+          if (row.depth <= 0) {
+            return <DateTimeCell value={row.original.fechaEnvio} />;
+          }
+          const rawVal =
+            skuPriceMode === "precioPvp" ? row.original.precioPvp : row.original.costoPPP;
+          const label = skuPriceMode === "precioPvp" ? "Precio PVP" : "Costo PPP";
+          return (
+            <span className="inline-flex items-center gap-1.5 tabular-nums text-muted-foreground">
+              <span title={label}>{rawVal !== undefined ? formatCostoPPP(rawVal) : "—"}</span>
+              <Tooltip
+                content={skuPriceMode === "costoPPP" ? "Mostrar Precio PVP" : "Mostrar Costo PPP"}
+                side="top"
+                hoverable={false}
+              >
+                <button
+                  type="button"
+                  tabIndex={-1}
+                  aria-label={skuPriceMode === "costoPPP" ? "Cambiar a Precio PVP" : "Cambiar a Costo PPP"}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setSkuPriceMode((prev) => (prev === "costoPPP" ? "precioPvp" : "costoPPP"));
+                  }}
+                  className={cn(
+                    "relative z-[1] flex size-6 shrink-0 items-center justify-center text-muted-foreground outline-none",
+                    "transition-colors duration-80 hover:bg-hover hover:text-foreground",
+                    sharp ? "rounded-[1px]" : "rounded-[4px]"
+                  )}
+                >
+                  <HugeiconsIcon icon={ArrowDataTransferHorizontalIcon} size={14} strokeWidth={1.5} />
+                </button>
+              </Tooltip>
             </span>
-          ) : (
-            <DateTimeCell value={row.original.fechaEnvio} />
-          ),
-        meta: { label: "Fecha envío", className: "min-w-36 tabular-nums whitespace-nowrap" },
+          );
+        },
+        meta: { label: "Fecha envío", className: "min-w-40 tabular-nums whitespace-nowrap" },
       },
       {
         accessorKey: "fechaRecepcion",
@@ -617,8 +647,9 @@ export default function Interfarmacias() {
         meta: { label: "Etiquetas", className: "min-w-48" },
       },
       rowActionsColumn<InterfarmaciaRow>((row) => {
-        const targetBranch =
-          row.depth > 0 ? row.getParentRow()?.original.sucursalOrigen : row.original.sucursalOrigen;
+        const parentShipment =
+          row.depth > 0 ? row.getParentRow()?.original ?? row.original : row.original;
+        const targetBranch = parentShipment.sucursalOrigen;
         const copyValue =
           row.depth > 0 && skuCodeMode === "idProducto"
             ? row.original.idProducto ?? row.original.nroEnvio
@@ -629,26 +660,31 @@ export default function Interfarmacias() {
           <>
             <MenuItem
               index={0}
+              label="Previsualizar documento"
+              onSelect={() => setPreviewShipment(parentShipment)}
+            />
+            <MenuItem
+              index={1}
               label={targetBranch ? `Enviar a ${targetBranch}` : "Enviar al chat"}
               onSelect={() => sendContextToChat(formatInterfarmaciaContext(row), targetBranch)}
             />
             <MenuItem
-              index={1}
+              index={2}
               label="Copiar contexto"
               onSelect={() => copyContextToClipboard(formatInterfarmaciaContext(row))}
             />
             <MenuItem
-              index={2}
+              index={3}
               label={copyLabel}
               onSelect={() => navigator.clipboard?.writeText(copyValue)}
             />
             <MenuItem
-              index={3}
+              index={4}
               label="Marcar como auditado"
               onSelect={() => markAudited([row.original.id], `Auditado envío ${row.original.nroEnvio}`)}
             />
             <MenuItem
-              index={4}
+              index={5}
               label="Quitar de la vista"
               destructive
               onSelect={() => deleteRows([row.original.id], `Eliminado envío ${row.original.nroEnvio}`)}
@@ -657,7 +693,7 @@ export default function Interfarmacias() {
         );
       }),
     ],
-    [deleteRows, markAudited, sharp, skuCodeMode]
+    [deleteRows, markAudited, sharp, skuCodeMode, skuPriceMode]
   );
 
   const table = useDataTable({
@@ -774,7 +810,18 @@ export default function Interfarmacias() {
           <DataTableTitle table={table}>Interfarmacias</DataTableTitle>
           {lastSyncedAt ? (
             <span className="text-xs text-muted-foreground tabular-nums">
-              Sincronizado {new Date(lastSyncedAt).toLocaleTimeString("es-AR", { hour: "2-digit", minute: "2-digit" })}
+              Sincronizado{" "}
+              {new Date(lastSyncedAt).toLocaleDateString("es-AR", {
+                day: "2-digit",
+                month: "2-digit",
+                year: "numeric",
+              })}{" "}
+              ·{" "}
+              {new Date(lastSyncedAt).toLocaleTimeString("es-AR", {
+                hour: "2-digit",
+                minute: "2-digit",
+                hour12: false,
+              })}
             </span>
           ) : loadError ? (
             <span className="text-xs text-destructive" title={loadError}>
@@ -920,6 +967,11 @@ export default function Interfarmacias() {
           },
         ];
         }}
+      />
+
+      <InterfarmaciaPreviewModal
+        shipment={previewShipment}
+        onClose={() => setPreviewShipment(null)}
       />
 
       <UndoToaster />

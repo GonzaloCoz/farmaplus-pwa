@@ -9,7 +9,7 @@ interface LayoutContextType {
 const LayoutContext = createContext<LayoutContextType | undefined>(undefined);
 
 export function LayoutProvider({ children }: { children: React.ReactNode }) {
-  const [isSidebarCollapsed, setIsSidebarCollapsed] = useState(false);
+  const [isSidebarCollapsed, setIsSidebarCollapsed] = useState(true);
 
   const toggleSidebar = useCallback(() => {
     setIsSidebarCollapsed(prev => !prev);
@@ -32,7 +32,7 @@ export function useLayout() {
   const context = useContext(LayoutContext);
   if (!context) {
     return {
-      isSidebarCollapsed: false,
+      isSidebarCollapsed: true,
       setIsSidebarCollapsed: () => {},
       toggleSidebar: () => {},
     };

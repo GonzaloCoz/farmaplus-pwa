@@ -162,6 +162,20 @@ pub struct ResultadoAjusteLocal {
     pub ya_existia_idempotente: bool,
 }
 
+/// Datos fiscales de la sucursal origen para emitir el remito estilo Plex.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct OrigenFiscalCrudo {
+    pub razon_social: String,
+    pub domicilio: String,
+    pub ciudad: String,
+    pub provincia: String,
+    pub cod_postal: String,
+    pub telefono: String,
+    pub cuit: String,
+    pub iibb: String,
+    pub condicion_iva: String,
+}
+
 /// Cabecera de envio interfarmacia leida en solo lectura desde `onze_center.envios`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct EnvioInterfarmaciaCrudo {
@@ -177,6 +191,7 @@ pub struct EnvioInterfarmaciaCrudo {
     pub id_estado: i32,
     pub operador_envio: String,
     pub operador_recepcion: Option<String>,
+    pub origen_fiscal: Option<OrigenFiscalCrudo>,
 }
 
 /// Linea de producto de un envio interfarmacia leida desde `onze_center.envioslineas`.
@@ -186,11 +201,15 @@ pub struct LineaInterfarmaciaCruda {
     pub orden: i32,
     pub id_producto: u64,
     pub ean: String,
+    pub troquel: String,
     pub producto: String,
     pub laboratorio: String,
     pub rubro: String,
     pub cantidad_enviada: f64,
     pub cantidad_recibida: Option<f64>,
+    pub unidades_sueltas_enviadas: i32,
+    pub unidades_sueltas_recibidas: i32,
+    pub precio_pvp: f64,
     pub costo_ppp: f64,
     pub lote_vto: Option<String>,
     pub lote_fecha_vto: Option<String>,
@@ -201,6 +220,64 @@ pub struct LineaInterfarmaciaCruda {
 pub struct ResultadoInterfarmaciasMysql {
     pub envios: Vec<EnvioInterfarmaciaCrudo>,
     pub lineas: Vec<LineaInterfarmaciaCruda>,
+}
+
+/// SKU trazable (`productos.trazable = 1`) con stock contable y conteo de series por estado ANMAT.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SkuTrazableCrudo {
+    pub sucursal_id: i32,
+    pub sucursal_sigla: String,
+    pub sucursal_nombre: String,
+    pub id_producto: u64,
+    pub troquel: String,
+    pub ean: String,
+    pub descripcion: String,
+    pub laboratorio: String,
+    pub rubro: String,
+    pub pvp: f64,
+    pub costo: f64,
+    pub stock_plex: f64,
+    pub series_habilitadas: i64,
+    pub series_inhabilitadas: i64,
+    pub series_pendientes: i64,
+    pub series_dispensadas: i64,
+    pub total_series_historico: i64,
+}
+
+/// Serie viva habilitada (`trazastock.IdTrazaStockEstado = 3`) enriquecida con datos de recepcion.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SerieTrazableCruda {
+    pub sucursal_id: i32,
+    pub id_producto: u64,
+    pub serie: String,
+    pub lote: String,
+    /// `YYYY-MM-DD`
+    pub vencimiento: Option<String>,
+    pub estado: String,
+    pub gtin: String,
+    pub proveedor: String,
+    pub cuit_proveedor: String,
+    pub factura: String,
+    pub remito: String,
+    /// `YYYY-MM-DD`
+    pub fecha_recepcion: Option<String>,
+}
+
+/// Sucursal que no pudo consultarse; no interrumpe al resto.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SucursalTrazableError {
+    pub sucursal_id: i32,
+    pub sucursal_nombre: String,
+    pub error: String,
+}
+
+/// Paquete consolidado de trazables leido desde las sucursales.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ResultadoTrazablesMysql {
+    pub skus: Vec<SkuTrazableCrudo>,
+    pub series: Vec<SerieTrazableCruda>,
+    pub sucursales_ok: Vec<i32>,
+    pub sucursales_error: Vec<SucursalTrazableError>,
 }
 
 /// Calcula el `IDGlobal` de Plex para una sucursal y numero de operacion local.
@@ -567,9 +644,21 @@ fn consultar_pedidos_abiertos_sucursal(
             IFNULL(p.SucOrigen, 0) AS suc_origen, \
             IFNULL(so.NombreFantasia, '') AS origen_nombre, \
             IFNULL(p.SucDestino, 0) AS suc_destino, \
-            IFNULL(sd.NombreFantasia, '') AS destino_nombre \
+            IFNULL(sd.NombreFantasia, '') AS destino_nombre, \
+            IFNULL(em.RazonSocial, '') AS ori_razon_social, \
+            IFNULL(NULLIF(so.Domicilio, ''), IFNULL(em.Domicilio, '')) AS ori_domicilio, \
+            IFNULL(ci.nombre, '') AS ori_ciudad, \
+            IFNULL(pv.nombre, '') AS ori_provincia, \
+            IFNULL(ci.codPostal, '') AS ori_cp, \
+            IFNULL(NULLIF(so.Telefono, ''), IFNULL(em.Telefono, '')) AS ori_telefono, \
+            IFNULL(em.Cuit, '') AS ori_cuit, \
+            IFNULL(em.IngresosBrutos, '') AS ori_iibb, \
+            IFNULL(em.ResponsableIva, '') AS ori_iva \
         FROM pedidos p \
         LEFT JOIN sucursales so ON so.IDSucursal = p.SucOrigen \
+        LEFT JOIN empresas em ON em.Empresa = so.IDEmpresa \
+        LEFT JOIN ciudades ci ON ci.idCiudad = IFNULL(so.IDCiudad, em.IDCiudad) \
+        LEFT JOIN provincias pv ON pv.idProvincia = IFNULL(so.idProvincia, em.IDProvincia) \
         LEFT JOIN sucursales sd ON sd.IDSucursal = p.SucDestino \
         WHERE p.TipoPedido = 'E' \
           AND p.IdEstado = 1 \
@@ -623,6 +712,17 @@ fn consultar_pedidos_abiertos_sucursal(
             id_estado: 1,
             operador_envio: String::from("Pendiente (F10 sin F12)"),
             operador_recepcion: None,
+            origen_fiscal: Some(OrigenFiscalCrudo {
+                razon_social: leer_texto(fila, "ori_razon_social"),
+                domicilio: leer_texto(fila, "ori_domicilio"),
+                ciudad: leer_texto(fila, "ori_ciudad"),
+                provincia: leer_texto(fila, "ori_provincia"),
+                cod_postal: leer_texto(fila, "ori_cp"),
+                telefono: leer_texto(fila, "ori_telefono"),
+                cuit: leer_texto(fila, "ori_cuit"),
+                iibb: leer_texto(fila, "ori_iibb"),
+                condicion_iva: leer_texto(fila, "ori_iva"),
+            }),
         });
     }
 
@@ -638,10 +738,13 @@ fn consultar_pedidos_abiertos_sucursal(
                 IFNULL(pl.Orden, 0) AS orden, \
                 IFNULL(pl.IDProducto, 0) AS id_producto, \
                 IFNULL(pr.Codebar, '') AS ean, \
+                IFNULL(pr.Troquel, '') AS troquel, \
                 TRIM(CONCAT(IFNULL(pr.Producto, ''), ' ', IFNULL(pr.Presentacion, ''))) AS producto, \
                 IFNULL(l.Nombre, '') AS laboratorio, \
                 IFNULL(r.Nombre, '') AS rubro, \
                 IFNULL(pl.Cantidad, 0) AS cant_env, \
+                IFNULL(pl.Unidades, 0) AS unid_env, \
+                IFNULL(pr.UltimoPrecio, 0) AS precio_pvp, \
                 IFNULL(NULLIF(pr.costoPPP, 0), IFNULL(pl.UltimoCosto, IFNULL(pr.Costo, 0))) AS costo_ppp, \
                 IFNULL(pl.LoteVto, '') AS lote_vto, \
                 IFNULL(DATE_FORMAT(pl.LoteFechaVto, '%Y-%m-%d'), '') AS lote_fecha_vto \
@@ -664,11 +767,15 @@ fn consultar_pedidos_abiertos_sucursal(
                     orden: leer_texto(fila, "orden").parse::<i32>().unwrap_or(0),
                     id_producto: leer_texto(fila, "id_producto").parse::<u64>().unwrap_or(0),
                     ean: leer_texto(fila, "ean"),
+                    troquel: leer_texto(fila, "troquel"),
                     producto: leer_texto(fila, "producto"),
                     laboratorio: leer_texto(fila, "laboratorio"),
                     rubro: leer_texto(fila, "rubro"),
                     cantidad_enviada: leer_decimal(fila, "cant_env"),
                     cantidad_recibida: None,
+                    unidades_sueltas_enviadas: leer_texto(fila, "unid_env").parse::<i32>().unwrap_or(0),
+                    unidades_sueltas_recibidas: 0,
+                    precio_pvp: leer_decimal(fila, "precio_pvp"),
                     costo_ppp: leer_decimal(fila, "costo_ppp"),
                     lote_vto: leer_texto_opcional(fila, "lote_vto"),
                     lote_fecha_vto: leer_texto_opcional(fila, "lote_fecha_vto"),
@@ -714,9 +821,21 @@ pub fn cargar_interfarmacias_desde_mysql(
                     IFNULL(sd.NombreFantasia, '') AS destino_nombre, \
                     IFNULL(e.IDEstado, 9) AS id_estado, \
                     IFNULL(oe.Operador, '') AS operador_envio, \
-                    IFNULL(orx.Operador, '') AS operador_recepcion \
+                    IFNULL(orx.Operador, '') AS operador_recepcion, \
+                    IFNULL(em.RazonSocial, '') AS ori_razon_social, \
+                    IFNULL(NULLIF(so.Domicilio, ''), IFNULL(em.Domicilio, '')) AS ori_domicilio, \
+                    IFNULL(ci.nombre, '') AS ori_ciudad, \
+                    IFNULL(pv.nombre, '') AS ori_provincia, \
+                    IFNULL(ci.codPostal, '') AS ori_cp, \
+                    IFNULL(NULLIF(so.Telefono, ''), IFNULL(em.Telefono, '')) AS ori_telefono, \
+                    IFNULL(em.Cuit, '') AS ori_cuit, \
+                    IFNULL(em.IngresosBrutos, '') AS ori_iibb, \
+                    IFNULL(em.ResponsableIva, '') AS ori_iva \
                 FROM envios e \
                 LEFT JOIN sucursales so ON so.Sucursal = e.SucOrigen \
+                LEFT JOIN empresas em ON em.Empresa = so.Empresa \
+                LEFT JOIN ciudades ci ON ci.idCiudad = IFNULL(so.IDCiudad, em.IDCiudad) \
+                LEFT JOIN provincias pv ON pv.idProvincia = IFNULL(so.idProvincia, em.IDProvincia) \
                 LEFT JOIN sucursales sd ON sd.Sucursal = e.SucDestino \
                 LEFT JOIN operadores oe ON oe.IDOperador = e.IDOperador \
                 LEFT JOIN operadores orx ON orx.IDOperador = e.IDOperadorRecepcion \
@@ -747,6 +866,17 @@ pub fn cargar_interfarmacias_desde_mysql(
                     id_estado: leer_texto(fila, "id_estado").parse::<i32>().unwrap_or(9),
                     operador_envio: leer_texto(fila, "operador_envio"),
                     operador_recepcion: leer_texto_opcional(fila, "operador_recepcion"),
+                    origen_fiscal: Some(OrigenFiscalCrudo {
+                        razon_social: leer_texto(fila, "ori_razon_social"),
+                        domicilio: leer_texto(fila, "ori_domicilio"),
+                        ciudad: leer_texto(fila, "ori_ciudad"),
+                        provincia: leer_texto(fila, "ori_provincia"),
+                        cod_postal: leer_texto(fila, "ori_cp"),
+                        telefono: leer_texto(fila, "ori_telefono"),
+                        cuit: leer_texto(fila, "ori_cuit"),
+                        iibb: leer_texto(fila, "ori_iibb"),
+                        condicion_iva: leer_texto(fila, "ori_iva"),
+                    }),
                 });
             }
 
@@ -756,11 +886,15 @@ pub fn cargar_interfarmacias_desde_mysql(
                     IFNULL(el.Orden, 0) AS orden, \
                     IFNULL(el.IDProducto, 0) AS id_producto, \
                     IFNULL(m.codebar, '') AS ean, \
+                    IFNULL(m.Troquel, '') AS troquel, \
                     TRIM(CONCAT(IFNULL(m.Producto, ''), ' ', IFNULL(m.Presentaci, ''))) AS producto, \
                     IFNULL(l.Laborato, '') AS laboratorio, \
                     IFNULL(r.Rubro, '') AS rubro, \
                     IFNULL(el.Cantidad, 0) AS cant_env, \
                     el.CantidadRecibida AS cant_rec, \
+                    IFNULL(el.Unidades, 0) AS unid_env, \
+                    IFNULL(el.UnidadesRecibidas, 0) AS unid_rec, \
+                    IFNULL(m.Precio, 0) AS precio_pvp, \
                     IFNULL(el.CostoPPP, 0) AS costo_ppp, \
                     IFNULL(el.LoteVto, '') AS lote_vto, \
                     IFNULL(DATE_FORMAT(el.LoteFechaVto, '%Y-%m-%d'), '') AS lote_fecha_vto \
@@ -794,11 +928,15 @@ pub fn cargar_interfarmacias_desde_mysql(
                     orden: leer_texto(fila, "orden").parse::<i32>().unwrap_or(0),
                     id_producto: leer_texto(fila, "id_producto").parse::<u64>().unwrap_or(0),
                     ean: leer_texto(fila, "ean"),
+                    troquel: leer_texto(fila, "troquel"),
                     producto: leer_texto(fila, "producto"),
                     laboratorio: leer_texto(fila, "laboratorio"),
                     rubro: leer_texto(fila, "rubro"),
                     cantidad_enviada: leer_decimal(fila, "cant_env"),
                     cantidad_recibida: cant_rec,
+                    unidades_sueltas_enviadas: leer_texto(fila, "unid_env").parse::<i32>().unwrap_or(0),
+                    unidades_sueltas_recibidas: leer_texto(fila, "unid_rec").parse::<i32>().unwrap_or(0),
+                    precio_pvp: leer_decimal(fila, "precio_pvp"),
                     costo_ppp: leer_decimal(fila, "costo_ppp"),
                     lote_vto: leer_texto_opcional(fila, "lote_vto"),
                     lote_fecha_vto: leer_texto_opcional(fila, "lote_fecha_vto"),
@@ -867,6 +1005,401 @@ pub fn cargar_interfarmacias_desde_mysql(
     envios.sort_by(|a, b| b.fecha_envio.cmp(&a.fecha_envio).then(b.id_envio_global.cmp(&a.id_envio_global)));
 
     Ok(ResultadoInterfarmaciasMysql { envios, lineas })
+}
+
+const CONSULTA_IDENTIDAD_SUCURSAL: &str = "\
+SELECT IDSucursal AS id_sucursal, siglas AS sigla, NombreFantasia AS nombre \
+FROM sucursales \
+WHERE IDSucursal = (SELECT Valor FROM config WHERE NameSpace = 'IDSucursal' LIMIT 1) \
+LIMIT 1";
+
+const CONSULTA_SKUS_TRAZABLES: &str = "\
+SELECT \
+    p.IDProducto AS id_producto, \
+    IFNULL(p.Troquel, '') AS troquel, \
+    IFNULL(p.Codebar, '') AS ean, \
+    CONCAT(IFNULL(p.Producto, ''), ' ', IFNULL(p.Presentacion, '')) AS descripcion, \
+    IFNULL(l.Nombre, 'S/D') AS laboratorio, \
+    IFNULL(r.Nombre, 'S/D') AS rubro, \
+    IFNULL(p.UltimoPrecio, 0) AS pvp, \
+    IFNULL(p.Costo, 0) AS costo, \
+    IFNULL(s.Cantidad, 0) AS stock_plex, \
+    IFNULL(ts.SeriesHabilitadas, 0) AS series_habilitadas, \
+    IFNULL(ts.SeriesInhabilitadas, 0) AS series_inhabilitadas, \
+    IFNULL(ts.SeriesPendientes, 0) AS series_pendientes, \
+    IFNULL(ts.SeriesDispensadas, 0) AS series_dispensadas, \
+    IFNULL(ts.TotalSeriesHistorico, 0) AS total_series_historico \
+FROM productos p \
+LEFT JOIN stock s ON s.IDProducto = p.IDProducto \
+LEFT JOIN laboratorios l ON l.IDLaboratorio = p.IDLaboratorio \
+LEFT JOIN rubros r ON r.IDRubro = p.IDRubro \
+LEFT JOIN ( \
+    SELECT \
+        IDProducto, \
+        COUNT(CASE WHEN IdTrazaStockEstado = 3 THEN 1 END) AS SeriesHabilitadas, \
+        COUNT(CASE WHEN IdTrazaStockEstado = 2 THEN 1 END) AS SeriesInhabilitadas, \
+        COUNT(CASE WHEN IdTrazaStockEstado = 1 THEN 1 END) AS SeriesPendientes, \
+        COUNT(CASE WHEN IdTrazaStockEstado = 4 THEN 1 END) AS SeriesDispensadas, \
+        COUNT(*) AS TotalSeriesHistorico \
+    FROM trazastock \
+    GROUP BY IDProducto \
+) ts ON ts.IDProducto = p.IDProducto \
+WHERE p.trazable = 1 \
+  AND (IFNULL(s.Cantidad, 0) > 0 OR IFNULL(ts.SeriesHabilitadas, 0) > 0) \
+ORDER BY p.IDProducto ASC";
+
+const CONSULTA_SERIES_HABILITADAS: &str = "\
+SELECT \
+    ts.IDProducto AS id_producto, \
+    IFNULL(ts.serie, '') AS serie, \
+    IFNULL(ts.lote, '') AS lote, \
+    CAST(ts.vencimiento AS CHAR) AS vencimiento, \
+    IFNULL(tse.descripcion, '') AS estado, \
+    IFNULL(ts.gtin, '') AS gtin \
+FROM trazastock ts \
+INNER JOIN productos p ON p.IDProducto = ts.IDProducto \
+LEFT JOIN trazastockestado tse ON tse.IdTrazaStockEstado = ts.IdTrazaStockEstado \
+WHERE ts.IdTrazaStockEstado = 3 \
+  AND p.trazable = 1 \
+ORDER BY ts.IDProducto ASC, ts.vencimiento ASC";
+
+const CONSULTA_RECEPCIONES_SERIES: &str = "\
+SELECT \
+    tm.IdProducto AS id_producto, \
+    tm.desde_numero_serial AS serie, \
+    IFNULL(tm.cuit_origen, '') AS cuit_origen, \
+    IFNULL(tm.n_factura, '') AS n_factura, \
+    IFNULL(tm.n_remito, '') AS n_remito, \
+    CAST(tm.f_evento AS CHAR) AS f_evento, \
+    IFNULL(prov.Nombre, '') AS nombre_proveedor, \
+    IFNULL(prov.CUIT, '') AS cuit_proveedor \
+FROM trazamovimientos tm \
+INNER JOIN trazastock ts \
+    ON ts.IDProducto = tm.IdProducto \
+   AND ts.serie = tm.desde_numero_serial \
+LEFT JOIN proveedores prov \
+    ON ((tm.cuit_origen != '' AND tm.cuit_origen != '0' AND prov.CUIT = tm.cuit_origen) \
+        OR (tm.gln_origen != '' AND tm.gln_origen != '0' AND prov.gln = tm.gln_origen)) \
+WHERE ts.IdTrazaStockEstado = 3 \
+  AND (tm.id_evento IN (100, 101, 73, 74, 76) OR (tm.cuit_origen != '' AND tm.cuit_origen != '30526360822')) \
+ORDER BY tm.IdMovimiento ASC";
+
+/// Decodifica texto tolerando bases Plex en latin1: intenta UTF-8 y, si falla, mapea cada byte ISO-8859-1.
+fn decodificar_texto_plex(bytes: &[u8]) -> String {
+    match std::str::from_utf8(bytes) {
+        Ok(s) => s.trim().to_owned(),
+        Err(_) => bytes.iter().map(|&b| b as char).collect::<String>().trim().to_owned(),
+    }
+}
+
+fn leer_texto_plex(fila: &Row, columna: &str) -> String {
+    match fila.get_opt::<Value, _>(columna) {
+        Some(Ok(Value::Bytes(bytes))) => decodificar_texto_plex(&bytes),
+        _ => leer_texto(fila, columna),
+    }
+}
+
+fn leer_entero(fila: &Row, columna: &str) -> i64 {
+    leer_decimal(fila, columna) as i64
+}
+
+/// Normaliza fechas Plex (`YYYY-MM-DD[ HH:MM:SS]`, `DD/MM/YYYY`) a `YYYY-MM-DD`; vacias o `0000-00-00` => `None`.
+fn normalizar_fecha_iso(texto: &str) -> Option<String> {
+    let t = texto.trim();
+    let es_digitos = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    let (anio, mes, dia) = if t.len() >= 10 && t.as_bytes()[4] == b'-' && t.as_bytes()[7] == b'-' {
+        (t.get(0..4)?, t.get(5..7)?, t.get(8..10)?)
+    } else if t.len() >= 10 && t.as_bytes()[2] == b'/' && t.as_bytes()[5] == b'/' {
+        (t.get(6..10)?, t.get(3..5)?, t.get(0..2)?)
+    } else {
+        return None;
+    };
+    if !(es_digitos(anio) && es_digitos(mes) && es_digitos(dia)) {
+        return None;
+    }
+    let (m, d): (u32, u32) = (mes.parse().ok()?, dia.parse().ok()?);
+    if anio == "0000" || !(1..=12).contains(&m) || !(1..=31).contains(&d) {
+        return None;
+    }
+    Some(format!("{anio}-{mes}-{dia}"))
+}
+
+fn valor_o_guion(texto: String) -> String {
+    if texto.is_empty() {
+        String::from("-")
+    } else {
+        texto
+    }
+}
+
+fn abrir_conexion_trazables(
+    suc: &InfoSucursal,
+    config: &ConfiguracionMysql,
+) -> Result<mysql::Conn, String> {
+    // Validar IP:puerto literal para evitar resoluciones DNS/NetBIOS lentas
+    let addr_str = format!("{}:{}", suc.anfitrion_primario, suc.puerto);
+    if addr_str.parse::<std::net::SocketAddr>().is_err() {
+        return Err(format!("Anfitrion invalido: {addr_str}"));
+    }
+
+    let mut builder = OptsBuilder::new()
+        .ip_or_hostname(Some(suc.anfitrion_primario))
+        .tcp_port(suc.puerto)
+        .user(Some(config.usuario.as_str()))
+        .db_name(Some(suc.base_datos))
+        .tcp_connect_timeout(Some(Duration::from_secs(4)))
+        .read_timeout(Some(Duration::from_secs(20)))
+        .write_timeout(Some(Duration::from_secs(5)));
+    if let Some(cred) = config.credencial.as_deref() {
+        if !cred.trim().is_empty() {
+            builder = builder.pass(Some(cred));
+        }
+    }
+
+    // 1 reintento (igual que el script Python) para tolerar cortes momentaneos de VPN
+    let mut ultimo_error = String::new();
+    for intento in 0..2 {
+        if intento > 0 {
+            std::thread::sleep(Duration::from_millis(600));
+        }
+        match mysql::Conn::new(builder.clone()) {
+            Ok(conn) => return Ok(conn),
+            Err(err) => {
+                let fatal = matches!(clasificar_error_mysql(&err), (_, true));
+                ultimo_error = format!("Conexion fallida a {addr_str}: {err}");
+                if fatal {
+                    break;
+                }
+            }
+        }
+    }
+    Err(ultimo_error)
+}
+
+fn consultar_trazables_sucursal(
+    suc: &InfoSucursal,
+    config: &ConfiguracionMysql,
+) -> Result<(i32, Vec<SkuTrazableCrudo>, Vec<SerieTrazableCruda>), String> {
+    let mut conn = abrir_conexion_trazables(suc, config)?;
+    // Plex guarda en latin1: pedimos al servidor que convierta a UTF-8 (MySQL 5.1 no soporta utf8mb4)
+    let _ = conn.query_drop("SET NAMES utf8");
+
+    // Auto-identificacion de la sucursal (no fatal): NombreFantasia/siglas reales de Plex
+    let mut sucursal_id = suc.id.0 as i32;
+    let mut sucursal_sigla = suc.codigo.to_owned();
+    let mut sucursal_nombre = suc.nombre.to_owned();
+    if let Ok(Some(fila)) = conn.query_first::<Row, _>(CONSULTA_IDENTIDAD_SUCURSAL) {
+        let id = leer_texto(&fila, "id_sucursal").parse::<i32>().unwrap_or(0);
+        if id > 0 {
+            sucursal_id = id;
+        }
+        let sigla = leer_texto_plex(&fila, "sigla");
+        if !sigla.is_empty() {
+            sucursal_sigla = sigla;
+        }
+        let nombre = leer_texto_plex(&fila, "nombre");
+        if !nombre.is_empty() {
+            sucursal_nombre = nombre;
+        }
+    }
+
+    let filas_skus: Vec<Row> = conn
+        .query(CONSULTA_SKUS_TRAZABLES)
+        .map_err(|e| format!("Consulta de SKUs trazables fallida: {e}"))?;
+    let mut skus = Vec::with_capacity(filas_skus.len());
+    for fila in &filas_skus {
+        let id_producto = leer_texto(fila, "id_producto").parse::<u64>().unwrap_or(0);
+        if id_producto == 0 {
+            continue;
+        }
+        skus.push(SkuTrazableCrudo {
+            sucursal_id,
+            sucursal_sigla: sucursal_sigla.clone(),
+            sucursal_nombre: sucursal_nombre.clone(),
+            id_producto,
+            troquel: leer_texto_plex(fila, "troquel"),
+            ean: leer_texto_plex(fila, "ean"),
+            descripcion: leer_texto_plex(fila, "descripcion"),
+            laboratorio: leer_texto_plex(fila, "laboratorio"),
+            rubro: leer_texto_plex(fila, "rubro"),
+            pvp: leer_decimal(fila, "pvp"),
+            costo: leer_decimal(fila, "costo"),
+            stock_plex: leer_decimal(fila, "stock_plex"),
+            series_habilitadas: leer_entero(fila, "series_habilitadas"),
+            series_inhabilitadas: leer_entero(fila, "series_inhabilitadas"),
+            series_pendientes: leer_entero(fila, "series_pendientes"),
+            series_dispensadas: leer_entero(fila, "series_dispensadas"),
+            total_series_historico: leer_entero(fila, "total_series_historico"),
+        });
+    }
+
+    let filas_series: Vec<Row> = conn
+        .query(CONSULTA_SERIES_HABILITADAS)
+        .map_err(|e| format!("Consulta de series habilitadas fallida: {e}"))?;
+
+    // Enriquecimiento de proveedor/factura/remito (no fatal). Gana el ultimo movimiento (ORDER BY IdMovimiento ASC).
+    let mut recepciones: HashMap<(u64, String), Row> = HashMap::new();
+    if let Ok(filas_rec) = conn.query::<Row, _>(CONSULTA_RECEPCIONES_SERIES) {
+        for fila in filas_rec {
+            let id = leer_texto(&fila, "id_producto").parse::<u64>().unwrap_or(0);
+            let serie = leer_texto_plex(&fila, "serie");
+            recepciones.insert((id, serie), fila);
+        }
+    }
+
+    let mut series = Vec::with_capacity(filas_series.len());
+    for fila in &filas_series {
+        let id_producto = leer_texto(fila, "id_producto").parse::<u64>().unwrap_or(0);
+        let serie = leer_texto_plex(fila, "serie");
+        if id_producto == 0 || serie.is_empty() {
+            continue;
+        }
+        let rec = recepciones.get(&(id_producto, serie.clone()));
+        let (proveedor, cuit_proveedor, factura, remito, fecha_recepcion) = match rec {
+            Some(r) => {
+                let nombre = leer_texto_plex(r, "nombre_proveedor");
+                let cuit_prov = leer_texto_plex(r, "cuit_proveedor");
+                let cuit = if cuit_prov.is_empty() {
+                    leer_texto_plex(r, "cuit_origen")
+                } else {
+                    cuit_prov
+                };
+                (
+                    if nombre.is_empty() { String::from("S/D") } else { nombre },
+                    valor_o_guion(cuit),
+                    valor_o_guion(leer_texto_plex(r, "n_factura")),
+                    valor_o_guion(leer_texto_plex(r, "n_remito")),
+                    normalizar_fecha_iso(&leer_texto(r, "f_evento")),
+                )
+            }
+            None => (
+                String::from("S/D"),
+                String::from("-"),
+                String::from("-"),
+                String::from("-"),
+                None,
+            ),
+        };
+        series.push(SerieTrazableCruda {
+            sucursal_id,
+            id_producto,
+            serie,
+            lote: leer_texto_plex(fila, "lote"),
+            vencimiento: normalizar_fecha_iso(&leer_texto(fila, "vencimiento")),
+            estado: leer_texto_plex(fila, "estado"),
+            gtin: leer_texto_plex(fila, "gtin"),
+            proveedor,
+            cuit_proveedor,
+            factura,
+            remito,
+            fecha_recepcion,
+        });
+    }
+
+    Ok((sucursal_id, skus, series))
+}
+
+/// Conserva la primera aparicion de cada `(sucursal_id, id_producto)` y `(sucursal_id, id_producto, serie)`.
+fn deduplicar_trazables_por_clave(resultado: &mut ResultadoTrazablesMysql) {
+    let mut skus_vistos: HashSet<(i32, u64)> = HashSet::with_capacity(resultado.skus.len());
+    resultado
+        .skus
+        .retain(|k| skus_vistos.insert((k.sucursal_id, k.id_producto)));
+    let mut series_vistas: HashSet<(i32, u64, String)> = HashSet::with_capacity(resultado.series.len());
+    resultado
+        .series
+        .retain(|x| series_vistas.insert((x.sucursal_id, x.id_producto, x.serie.clone())));
+}
+
+/// Filtra el padron oficial por `sucursal_ids` (si se indica) y deduplica por IP:puerto (excluye ADM).
+fn seleccionar_sucursales_trazables(
+    sucursales: &[InfoSucursal],
+    sucursal_ids: Option<&[i32]>,
+) -> Vec<InfoSucursal> {
+    let filtradas: Vec<InfoSucursal> = match sucursal_ids {
+        Some(ids) => sucursales
+            .iter()
+            .filter(|s| ids.contains(&(s.id.0 as i32)))
+            .copied()
+            .collect(),
+        None => sucursales.to_vec(),
+    };
+    deduplicar_sucursales_por_ip(&filtradas)
+        .into_iter()
+        .copied()
+        .collect()
+}
+
+/// Descarga en solo lectura los productos trazables (SKU + series habilitadas) de cada sucursal Plex
+/// con concurrencia acotada (pool de hasta 10 hilos sobre IPs deduplicadas). `sucursal_ids = None` => todas.
+/// Una sucursal caida no interrumpe al resto: se informa en `sucursales_error`.
+pub fn cargar_trazables_desde_mysql(
+    config: &ConfiguracionMysql,
+    sucursal_ids: Option<&[i32]>,
+) -> Result<ResultadoTrazablesMysql, ErrorNucleo> {
+    let sucursales = seleccionar_sucursales_trazables(crate::red::SUCURSALES_OFICIALES, sucursal_ids);
+    let siguiente_sucursal = AtomicUsize::new(0);
+
+    let mut resultado = ResultadoTrazablesMysql {
+        skus: Vec::new(),
+        series: Vec::new(),
+        sucursales_ok: Vec::new(),
+        sucursales_error: Vec::new(),
+    };
+
+    std::thread::scope(|s| {
+        let num_trabajadores = MAX_HILOS_SUCURSALES_INTERFARMACIAS.min(sucursales.len());
+        let sucursales_ref = sucursales.as_slice();
+        let indice_ref = &siguiente_sucursal;
+        let handles: Vec<_> = (0..num_trabajadores)
+            .map(|_| {
+                s.spawn(move || -> ResultadoTrazablesMysql {
+                    let mut parcial = ResultadoTrazablesMysql {
+                        skus: Vec::new(),
+                        series: Vec::new(),
+                        sucursales_ok: Vec::new(),
+                        sucursales_error: Vec::new(),
+                    };
+                    loop {
+                        let idx = indice_ref.fetch_add(1, Ordering::Relaxed);
+                        let Some(suc) = sucursales_ref.get(idx) else {
+                            break;
+                        };
+                        match consultar_trazables_sucursal(suc, config) {
+                            Ok((id, skus, series)) => {
+                                parcial.sucursales_ok.push(id);
+                                parcial.skus.extend(skus);
+                                parcial.series.extend(series);
+                            }
+                            Err(error) => parcial.sucursales_error.push(SucursalTrazableError {
+                                sucursal_id: suc.id.0 as i32,
+                                sucursal_nombre: suc.nombre.to_owned(),
+                                error,
+                            }),
+                        }
+                    }
+                    parcial
+                })
+            })
+            .collect();
+
+        for h in handles {
+            if let Ok(parcial) = h.join() {
+                resultado.skus.extend(parcial.skus);
+                resultado.series.extend(parcial.series);
+                resultado.sucursales_ok.extend(parcial.sucursales_ok);
+                resultado.sucursales_error.extend(parcial.sucursales_error);
+            }
+        }
+    });
+
+    // Deduplicar por PK de Supabase: series repetidas en trazastock o dos IPs que reportan la misma IDSucursal
+    deduplicar_trazables_por_clave(&mut resultado);
+    resultado.sucursales_ok.sort_unstable();
+    resultado.sucursales_ok.dedup();
+    resultado.sucursales_error.sort_by_key(|e| e.sucursal_id);
+
+    Ok(resultado)
 }
 
 /// Impacta el lote de ajuste sobre las 5 tablas de Plex verificando idempotencia previa por huella.
@@ -1572,5 +2105,75 @@ mod tests {
         assert_eq!(espera_mysql_acotada_ms(500), 3_000);
         assert_eq!(espera_mysql_acotada_ms(8_000), 8_000);
         assert_eq!(espera_mysql_acotada_ms(60_000), 15_000);
+    }
+
+    #[test]
+    fn trazables_normaliza_fechas_y_decodifica_latin1() {
+        assert_eq!(normalizar_fecha_iso("2027-05-31"), Some(String::from("2027-05-31")));
+        assert_eq!(normalizar_fecha_iso("2027-05-31 00:00:00"), Some(String::from("2027-05-31")));
+        assert_eq!(normalizar_fecha_iso("31/05/2027"), Some(String::from("2027-05-31")));
+        assert_eq!(normalizar_fecha_iso("0000-00-00"), None);
+        assert_eq!(normalizar_fecha_iso(""), None);
+        assert_eq!(normalizar_fecha_iso("-"), None);
+        assert_eq!(normalizar_fecha_iso("2027-13-01"), None);
+
+        // "ÑANDÚ" en ISO-8859-1 (bytes invalidos como UTF-8) y en UTF-8
+        assert_eq!(decodificar_texto_plex(&[0xD1, b'A', b'N', b'D', 0xDA, b' ']), "ÑANDÚ");
+        assert_eq!(decodificar_texto_plex("ÑANDÚ".as_bytes()), "ÑANDÚ");
+    }
+
+    #[test]
+    fn trazables_filtra_sucursales_y_deduplica_claves() {
+        let todas = seleccionar_sucursales_trazables(crate::red::SUCURSALES_OFICIALES, None);
+        assert_eq!(todas.len(), 73);
+
+        let filtradas = seleccionar_sucursales_trazables(crate::red::SUCURSALES_OFICIALES, Some(&[1, 2, 4, 9999]));
+        let ids: Vec<i32> = filtradas.iter().map(|s| s.id.0 as i32).collect();
+        assert_eq!(ids, vec![2, 4]);
+
+        let sku = SkuTrazableCrudo {
+            sucursal_id: 2,
+            sucursal_sigla: String::from("S02"),
+            sucursal_nombre: String::from("PARQUE PATRICIOS"),
+            id_producto: 10,
+            troquel: String::new(),
+            ean: String::new(),
+            descripcion: String::new(),
+            laboratorio: String::from("S/D"),
+            rubro: String::from("S/D"),
+            pvp: 0.0,
+            costo: 0.0,
+            stock_plex: 1.0,
+            series_habilitadas: 1,
+            series_inhabilitadas: 0,
+            series_pendientes: 0,
+            series_dispensadas: 0,
+            total_series_historico: 1,
+        };
+        let serie = SerieTrazableCruda {
+            sucursal_id: 2,
+            id_producto: 10,
+            serie: String::from("ABC"),
+            lote: String::new(),
+            vencimiento: None,
+            estado: String::new(),
+            gtin: String::new(),
+            proveedor: String::from("S/D"),
+            cuit_proveedor: String::from("-"),
+            factura: String::from("-"),
+            remito: String::from("-"),
+            fecha_recepcion: None,
+        };
+        let mut otra_serie = serie.clone();
+        otra_serie.serie = String::from("XYZ");
+        let mut resultado = ResultadoTrazablesMysql {
+            skus: vec![sku.clone(), sku],
+            series: vec![serie.clone(), serie, otra_serie],
+            sucursales_ok: vec![2],
+            sucursales_error: Vec::new(),
+        };
+        deduplicar_trazables_por_clave(&mut resultado);
+        assert_eq!(resultado.skus.len(), 1);
+        assert_eq!(resultado.series.len(), 2);
     }
 }

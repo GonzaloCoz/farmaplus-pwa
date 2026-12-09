@@ -6,6 +6,8 @@ pub mod sesion;
 
 pub use operaciones::{
     calcular_id_global, cargar_interfarmacias_desde_mysql, cargar_padron_desde_mysql,
+    cargar_trazables_desde_mysql, ResultadoTrazablesMysql, SerieTrazableCruda, SkuTrazableCrudo,
+    SucursalTrazableError,
     conectar_mysql_sucursal, construir_lote_ajuste, consulta_padron_sucursal,
     contiene_huella_idempotencia, ejecutar_lote_ajuste_mysql, estampar_observacion_idempotente,
     parsear_productos_suspendidos, restaurar_trazables_mysql, verificar_ajuste_aplicado_mysql,

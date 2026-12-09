@@ -437,6 +437,42 @@ pub mod comandos {
         .await
         .map_err(|e| e.to_string())?
     }
+
+    /// Lee en solo lectura los productos trazables (SKU + series habilitadas) de las sucursales Plex.
+    /// `sucursal_ids = None` => todas (IPs deduplicadas, pool de hasta 10 hilos).
+    /// Credencial: `password` (resuelta por el frontend, igual que interfarmacias) o, si viene vacia,
+    /// `PLEX_MYSQL_PASS` / `PLEX_PASS` / `PLEX_ACE_PASS`. Usuario: `PLEX_MYSQL_USER` (default `root`).
+    #[tauri::command]
+    pub async fn cargar_trazables_plex(
+        sucursal_ids: Option<Vec<i32>>,
+        password: Option<String>,
+    ) -> Result<enlace::ResultadoTrazablesMysql, String> {
+        let usuario = std::env::var("PLEX_MYSQL_USER")
+            .ok()
+            .filter(|v| !v.trim().is_empty())
+            .unwrap_or_else(|| String::from("root"));
+        let credencial = password.filter(|v| !v.trim().is_empty()).or_else(|| {
+            std::env::var("PLEX_MYSQL_PASS")
+                .or_else(|_| std::env::var("PLEX_PASS"))
+                .or_else(|_| std::env::var("PLEX_ACE_PASS"))
+                .ok()
+                .filter(|v| !v.trim().is_empty())
+        });
+        let config = enlace::ConfiguracionMysql {
+            anfitrion: String::new(),
+            puerto: 3306,
+            usuario,
+            credencial,
+            base_datos: String::from("plex"),
+            tiempo_espera_ms: 8_000,
+        };
+        tauri::async_runtime::spawn_blocking(move || {
+            enlace::cargar_trazables_desde_mysql(&config, sucursal_ids.as_deref())
+                .map_err(|e| e.to_string())
+        })
+        .await
+        .map_err(|e| e.to_string())?
+    }
 }
 
 /// Determina la politica de cierre de ventana para la ventana del anfitrion.
@@ -573,7 +609,8 @@ pub fn ejecutar_con_estado(estado: EstadoAnfitrion) {
             comandos::asegurar_extremo_mensajeria,
             comandos::sellar_mensaje_directo,
             comandos::abrir_mensaje_directo,
-            comandos::cargar_interfarmacias_plex
+            comandos::cargar_interfarmacias_plex,
+            comandos::cargar_trazables_plex
         ])
         .setup(|app| {
             configurar_bandeja(app)?;

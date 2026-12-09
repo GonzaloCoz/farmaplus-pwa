@@ -56,6 +56,7 @@ const RequestsPage = lazy(() => import("./pages/RequestsPage"));
 const LiveSalesTerminal = lazy(() => import("./pages/LiveSalesTerminal"));
 const Construction = lazy(() => import("./pages/Construction"));
 const Interfarmacias = lazy(() => import("./pages/Interfarmacias"));
+const Trazabilidad = lazy(() => import("./pages/Trazabilidad"));
 
 
 const queryClient = new QueryClient({
@@ -202,7 +203,9 @@ const AppRoutes = () => {
               element={
                 <Suspense fallback={<DashboardSkeleton />}>
                   <PageTransition>
-                    <ConstructionRoute pageKey="trazabilidad" titleOverride="Trazabilidad" />
+                    <ConstructionRoute pageKey="trazabilidad" titleOverride="Trazabilidad">
+                      <Trazabilidad />
+                    </ConstructionRoute>
                   </PageTransition>
                 </Suspense>
               }
@@ -213,6 +216,36 @@ const AppRoutes = () => {
                 <Suspense fallback={<DashboardSkeleton />}>
                   <PageTransition>
                     <ConstructionRoute pageKey="movimientos" titleOverride="Movimientos" />
+                  </PageTransition>
+                </Suspense>
+              }
+            />
+            <Route
+              path="precios"
+              element={
+                <Suspense fallback={<DashboardSkeleton />}>
+                  <PageTransition>
+                    <ConstructionRoute pageKey="precios" titleOverride="Precios" />
+                  </PageTransition>
+                </Suspense>
+              }
+            />
+            <Route
+              path="balance"
+              element={
+                <Suspense fallback={<DashboardSkeleton />}>
+                  <PageTransition>
+                    <ConstructionRoute pageKey="balance" titleOverride="Balance" />
+                  </PageTransition>
+                </Suspense>
+              }
+            />
+            <Route
+              path="tareas"
+              element={
+                <Suspense fallback={<DashboardSkeleton />}>
+                  <PageTransition>
+                    <ConstructionRoute pageKey="tareas" titleOverride="Tareas" />
                   </PageTransition>
                 </Suspense>
               }

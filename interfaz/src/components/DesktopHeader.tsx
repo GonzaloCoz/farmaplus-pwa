@@ -1,6 +1,5 @@
 import { WindowTabs } from "@/components/WindowTabs";
 import { cn } from "@/lib/utils";
-import { TrainingCenterButton } from "./TrainingCenterButton";
 import { NotificationsMenu } from "@/components/HeaderMenus";
 import { ProfileDropdown } from "@/components/ProfileDropdown";
 import { WindowControls } from "@/components/WindowControls";
@@ -61,7 +60,6 @@ export function DesktopHeader() {
                 onMouseDown={(e) => e.stopPropagation()}
                 className="flex items-center gap-1.5 shrink-0 pl-2"
             >
-                <TrainingCenterButton />
                 <NotificationsMenu />
                 <div className="w-[1px] h-4 bg-border/40 mx-0.5" />
                 <ProfileDropdown />

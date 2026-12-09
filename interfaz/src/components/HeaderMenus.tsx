@@ -1,8 +1,9 @@
 import { useState, useEffect, useMemo, useRef } from "react";
 import { Popover as PopoverPrimitive } from "@base-ui/react/popover";
 import { motion } from "motion/react";
-import { Bell01 as Bell, Settings01 as Settings, Moon01 as Moon, Sun, Trash01 as Trash2, CheckCircle as Check, MessageSquare01 as MessageSquare, XClose as XIcon, InfoCircle, AlertTriangle as ErrorIcon, AlertCircle as WarningIcon } from '@untitledui/icons';
+import { Settings01 as Settings, Moon01 as Moon, Sun, Trash01 as Trash2, CheckCircle as Check, MessageSquare01 as MessageSquare, XClose as XIcon, InfoCircle, AlertTriangle as ErrorIcon, AlertCircle as WarningIcon } from '@untitledui/icons';
 import { HugeiconsIcon, type IconSvgElement } from "@hugeicons/react";
+import Archive04Icon from "@hugeicons/core-free-icons/Archive04Icon";
 import ChatIcon from "@hugeicons/core-free-icons/ChatIcon";
 import ChatNotificationIcon from "@hugeicons/core-free-icons/ChatNotificationIcon";
 import { supabase } from "@/integrations/supabase/client";
@@ -26,8 +27,8 @@ import {
   DateTime as NavExpirationIcon,
   LicenseDraft as NavRequestsIcon,
   ShippingTruck as NavInterfarmaciasIcon,
-  ShipmentTracking as NavTrazabilidadIcon,
-  ChartAverage as NavMovementsIcon,
+  Radar03 as NavTrazabilidadIcon,
+  ArrowLeftRight as NavMovementsIcon,
 } from "@/config/navigation";
 import { spring, exitFallbackMs } from "@/lib/springs";
 import { popupMotionClass } from "@/lib/popup";
@@ -497,7 +498,7 @@ export function NotificationsMenu() {
             aria-label="Notificaciones"
             className={cn("h-[34px] w-[34px] rounded-lg shrink-0 cursor-pointer relative", surfaceClasses(3))}
           >
-            <Bell className="w-5 h-5 text-current" />
+            <HugeiconsIcon icon={Archive04Icon} size={20} strokeWidth={1.75} className="size-5 text-current" />
             {totalHeaderBadge > 0 && (
               <span
                 className="absolute -top-1 -right-1 min-w-[16px] h-4 px-1 rounded-full bg-[var(--notification-unread)] text-white dark:text-zinc-950 text-[10px] font-bold tabular-nums flex items-center justify-center ring-2 ring-background shadow-sm"

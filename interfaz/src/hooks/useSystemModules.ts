@@ -9,7 +9,10 @@ export type ConstructionPageKey =
     | 'solicitudes'
     | 'interfarmacias'
     | 'trazabilidad'
-    | 'movimientos';
+    | 'movimientos'
+    | 'precios'
+    | 'balance'
+    | 'tareas';
 
 export interface ConstructionPageMeta {
     key: ConstructionPageKey;
@@ -53,6 +56,21 @@ export const CONSTRUCTION_PAGES_LIST: ConstructionPageMeta[] = [
         label: 'Movimientos',
         description: 'Muestra la pantalla "Movimientos está en construcción" en tiempo real.',
     },
+    {
+        key: 'precios',
+        label: 'Precios',
+        description: 'Muestra la pantalla "Precios está en construcción" en tiempo real.',
+    },
+    {
+        key: 'balance',
+        label: 'Balance',
+        description: 'Muestra la pantalla "Balance está en construcción" en tiempo real.',
+    },
+    {
+        key: 'tareas',
+        label: 'Tareas',
+        description: 'Muestra la pantalla "Tareas está en construcción" en tiempo real.',
+    },
 ];
 
 export const DEFAULT_CONSTRUCTION_PAGES: Record<ConstructionPageKey, boolean> = {
@@ -63,6 +81,9 @@ export const DEFAULT_CONSTRUCTION_PAGES: Record<ConstructionPageKey, boolean> = 
     'interfarmacias': false,
     'trazabilidad': true,
     'movimientos': true,
+    'precios': true,
+    'balance': true,
+    'tareas': true,
 };
 
 export interface SystemModulesConfig {
